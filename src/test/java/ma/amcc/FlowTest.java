@@ -1,0 +1,366 @@
+package ma.amcc;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+
+import com.sun.net.httpserver.HttpServer;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.net.InetSocketAddress;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import javax.imageio.ImageIO;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpMethod;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Runs the real application against a temporary SQLite file. */
+@SpringBootTest
+@AutoConfigureMockMvc
+class FlowTest {
+    /** Cheap hashing: the production cost would only slow the tests down. */
+    @TestConfiguration
+    static class FastHash {
+        @Bean
+        @Primary
+        PasswordEncoder fastEncoder() {
+            return new BCryptPasswordEncoder(4);
+        }
+    }
+
+    static final String PASSWORD = "correct horse battery";
+    @TempDir static Path folder;
+    static HttpServer aiServer;
+    static volatile String aiRequest;
+    static volatile String aiFinish = "stop";
+
+    @Autowired MockMvc mvc;
+    @Autowired JdbcClient db;
+    @Autowired JsonMapper json;
+    @Autowired AuthService auth;
+    @Autowired PasswordEncoder encoder;
+    @Autowired Audit audit;
+    @Autowired AppProps props;
+    @Autowired RetentionJob retention;
+    @MockitoBean MailService mail;
+
+    @DynamicPropertySource
+    static void config(DynamicPropertyRegistry r) throws Exception {
+        aiServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        aiServer.createContext("/v1/chat/completions", ex -> {
+            aiRequest = new String(ex.getRequestBody().readAllBytes(), "UTF-8");
+            byte[] b = ("{\"choices\":[{\"finish_reason\":\"" + aiFinish + "\",\"message\":{\"content\":\"## Résumé\\nTEST-IA\"}}]}").getBytes("UTF-8");
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        aiServer.start();
+        String file = folder.resolve("test.db").toString();
+        r.add("DB_FILE", () -> file);
+        r.add("app.admin-email", () -> "");
+        r.add("app.ai.base-url", () -> "http://127.0.0.1:" + aiServer.getAddress().getPort() + "/v1");
+    }
+
+    @AfterAll
+    static void stop() {
+        aiServer.stop(0);
+    }
+
+    MockHttpSession admin, alice, bob;
+
+    @BeforeEach
+    void accounts() throws Exception {
+        for (String table : new String[] {"audit_log", "cases", "users"}) db.sql("delete from " + table).update(); // the rest cascades
+        db.sql("update settings set retention_days=0").update();
+        aiFinish = "stop";
+        auth.invite("admin@test.ma", "Spécialiste", "ADMIN");
+        activate("admin@test.ma");
+        admin = loginAdmin();
+        alice = colleague("alice@test.ma");
+        bob = colleague("bob@test.ma");
+    }
+
+    @Test
+    void fullCaseLifecycle() throws Exception {
+        String id = create(alice, "WXYZ", "Douleurs");
+        assertEquals(404, call(admin, "GET", "/api/cases/" + id, null).status, "drafts are invisible to the specialist");
+        assertEquals(400, upload(alice, id, false).status);
+        assertEquals(200, upload(alice, id, true).status);
+        assertEquals(200, call(alice, "POST", "/api/cases/" + id + "/submit", null).status);
+        awaitAi(id, "DONE");
+        assertTrue(aiRequest.contains("Rectorragies") && aiRequest.contains("42 ans"));
+        verify(mail).caseEvent(eq("admin@test.ma"), any(), contains("WXYZ"), any());
+
+        var seen = call(admin, "GET", "/api/cases/" + id, null).json;
+        assertTrue(seen.path("ai").path("content").asString().contains("TEST-IA"));
+        var ownerView = call(alice, "GET", "/api/cases/" + id, null);
+        assertFalse(ownerView.body.contains("TEST-IA"), "AI output is private to the specialist");
+
+        assertEquals(409, call(alice, "PUT", "/api/cases/" + id, input("WXYZ", "x")).status, "locked after submission");
+        assertEquals(200, call(admin, "POST", "/api/admin/cases/" + id + "/request-info", "{\"text\":\"Hb ?\"}").status);
+        assertEquals(200, call(alice, "PUT", "/api/cases/" + id, input("WXYZ", "Hb 9")).status);
+        assertEquals(200, call(alice, "POST", "/api/cases/" + id + "/submit", null).status);
+
+        assertEquals(200, call(admin, "PUT", "/api/admin/cases/" + id + "/answer", "{\"text\":\"BROUILLON\",\"publish\":false}").status);
+        assertFalse(call(alice, "GET", "/api/cases/" + id, null).body.contains("BROUILLON"));
+        assertEquals(200, call(admin, "PUT", "/api/admin/cases/" + id + "/answer", "{\"text\":\"Mon avis\",\"publish\":true}").status);
+        var answered = call(alice, "GET", "/api/cases/" + id, null).json;
+        assertEquals("ANSWERED", answered.path("status").asString());
+        assertEquals("Mon avis", answered.path("answer").asString());
+
+        assertEquals(200, call(alice, "POST", "/api/cases/" + id + "/close", null).status);
+        assertEquals(409, call(alice, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"?\"}").status);
+        assertEquals(200, call(alice, "POST", "/api/cases/" + id + "/reopen", null).status);
+        assertEquals("SUBMITTED", call(admin, "GET", "/api/cases/" + id, null).json.path("status").asString());
+    }
+
+    @Test
+    void colleaguesAreIsolated() throws Exception {
+        String id = create(alice, "WXYZ", "Douleurs");
+        upload(alice, id, true);
+        String file = call(alice, "GET", "/api/cases/" + id, null).json.path("files").path(0).path("id").asString();
+        assertEquals(200, call(alice, "GET", "/api/cases/" + id + "/files/" + file, null).status);
+        call(alice, "POST", "/api/cases/" + id + "/submit", null);
+
+        assertEquals(0, call(bob, "GET", "/api/cases", null).json.size());
+        assertEquals(404, call(bob, "GET", "/api/cases/" + id, null).status);
+        assertEquals(404, call(bob, "GET", "/api/cases/" + id + "/files/" + file, null).status);
+        assertEquals(404, call(bob, "PUT", "/api/cases/" + id, input("WXYZ", "x")).status);
+        assertEquals(404, call(bob, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"x\"}").status);
+        assertEquals(404, call(bob, "DELETE", "/api/cases/" + id, null).status);
+        // A file must also belong to the case in the URL.
+        String own = create(bob, "ABCD", "y");
+        assertEquals(404, call(bob, "GET", "/api/cases/" + own + "/files/" + file, null).status);
+
+        assertEquals(403, call(alice, "GET", "/api/admin/users", null).status);
+        assertEquals(403, call(alice, "PUT", "/api/admin/cases/" + id + "/answer", "{\"text\":\"x\",\"publish\":true}").status);
+        assertEquals(401, call(null, "GET", "/api/cases", null).status);
+        assertEquals(409, call(alice, "DELETE", "/api/cases/" + id, null).status);
+    }
+
+    @Test
+    void identifyingDetailsNeedConfirmationAndNeverReachTheAi() throws Exception {
+        String id = create(alice, "WXYZ", "Mme Alaoui, douleurs, 0612345678");
+        var first = call(alice, "POST", "/api/cases/" + id + "/submit", null);
+        assertEquals(2, first.json.path("suspects").size());
+        assertEquals("DRAFT", call(alice, "GET", "/api/cases/" + id, null).json.path("status").asString());
+        call(alice, "POST", "/api/cases/" + id + "/submit?confirmed=true", null);
+        awaitAi(id, "DONE");
+        assertFalse(aiRequest.contains("Alaoui") || aiRequest.contains("0612345678"));
+    }
+
+    @Test
+    void truncatedAiAnswerIsAFailureButCaseCanBeAnswered() throws Exception {
+        aiFinish = "length";
+        String id = create(alice, "WXYZ", "x");
+        call(alice, "POST", "/api/cases/" + id + "/submit", null);
+        awaitAi(id, "FAILED");
+        assertEquals(200, call(admin, "PUT", "/api/admin/cases/" + id + "/answer", "{\"text\":\"ok\",\"publish\":true}").status);
+    }
+
+    @Test
+    void linksAndSessionsAreRevoked() throws Exception {
+        auth.forgot("alice@test.ma");
+        String token = lastToken("alice@test.ma");
+        assertEquals(400, postJson("/api/auth/password", "{\"token\":\"" + token + "\",\"password\":\"short\"}"));
+        assertEquals(200, postJson("/api/auth/password", "{\"token\":\"" + token + "\",\"password\":\"another long password\"}"));
+        assertEquals(400, postJson("/api/auth/password", "{\"token\":\"" + token + "\",\"password\":\"another long password\"}"), "single use");
+        assertEquals(401, call(alice, "GET", "/api/cases", null).status, "old session ended by the reset");
+
+        String bobId = db.sql("select id from users where email='bob@test.ma'").query(UUID.class).single().toString();
+        assertEquals(200, call(admin, "PUT", "/api/admin/users/" + bobId + "/active", "{\"active\":false}").status);
+        assertEquals(401, call(bob, "GET", "/api/cases", null).status);
+        assertEquals(401, postJson("/api/auth/login", login("bob@test.ma", PASSWORD, null)));
+    }
+
+    @Test
+    void pagesCarrySecurityHeaders() throws Exception {
+        for (String url : new String[] {"/dossiers", "/connexion", "/api/auth/me"}) {
+            var res = mvc.perform(get(url)).andReturn().getResponse();
+            assertNotNull(res.getHeader("Content-Security-Policy"), url);
+            assertEquals("nosniff", res.getHeader("X-Content-Type-Options"), url);
+        }
+    }
+
+    @Test
+    void secondFactorCanBeTurnedOff() {
+        var off = new AppProps(props.baseUrl(), "", false, props.mailMode(), props.mailFrom(), props.ai());
+        var service = new AuthService(db, encoder, mail, audit, off);
+        assertEquals("OK", service.login("admin@test.ma", PASSWORD, null).status());
+        assertThrows(ApiException.class, () -> service.login("admin@test.ma", "wrong", null));
+        assertEquals("TOTP_REQUIRED", auth.login("admin@test.ma", PASSWORD, null).status(), "still asked when turned on");
+    }
+
+    @Test
+    void loginIsProtected() throws Exception {
+        assertEquals(200, postJson("/api/auth/login", login("admin@test.ma", PASSWORD, null)));
+        var noCode = perform(post("/api/auth/login").with(csrf()).contentType("application/json").content(login("admin@test.ma", PASSWORD, null)));
+        assertEquals("TOTP_REQUIRED", noCode.json.path("status").asString());
+        assertFalse(noCode.body.contains("otpauth"), "the secret is never shown again once enabled");
+        assertEquals(401, postJson("/api/auth/login", login("admin@test.ma", PASSWORD, currentCode())), "a code works once");
+        for (int i = 0; i < 5; i++) assertEquals(401, postJson("/api/auth/login", login("alice@test.ma", "wrong", null)));
+        assertEquals(429, postJson("/api/auth/login", login("alice@test.ma", PASSWORD, null)));
+        assertEquals(403, perform(post("/api/auth/login").contentType("application/json").content(login("bob@test.ma", PASSWORD, null))).status, "CSRF");
+    }
+
+    @Test
+    void duplicateCodesAreRefusedPerColleague() throws Exception {
+        String id = create(alice, "WXYZ", "x");
+        create(alice, "ABCD", "x");
+        assertEquals(409, call(alice, "POST", "/api/cases", input("WXYZ", "x")).status);
+        var renamed = call(alice, "PUT", "/api/cases/" + id, input("ABCD", "x"));
+        assertEquals(409, renamed.status);
+        assertTrue(renamed.body.contains("code"));
+        create(bob, "WXYZ", "x");
+    }
+
+    @Test
+    void simultaneousWritesAllSucceed() throws Exception {
+        String id = create(alice, "WXYZ", "x");
+        call(alice, "POST", "/api/cases/" + id + "/submit", null);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(12)) {
+            var results = new java.util.ArrayList<java.util.concurrent.Future<Integer>>();
+            for (int i = 0; i < 60; i++) results.add(pool.submit(() -> call(alice, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"m\"}").status));
+            for (var r : results) assertEquals(200, r.get());
+        }
+        assertEquals(60, db.sql("select count(*) from messages").query(Integer.class).single());
+    }
+
+    @Test
+    void deletingACaseRemovesItsFiles() throws Exception {
+        String id = create(alice, "WXYZ", "x");
+        assertEquals(200, upload(alice, id, true).status);
+        assertEquals(200, call(alice, "DELETE", "/api/cases/" + id, null).status);
+        assertEquals(0, db.sql("select count(*) from attachments").query(Integer.class).single());
+    }
+
+    @Test
+    void retentionDeletesOnlyExpiredClosedCases() throws Exception {
+        String old = create(alice, "AAAA", "x"), recent = create(alice, "BBBB", "x"), open = create(alice, "CCCC", "x");
+        db.sql("update cases set status='CLOSED', closed_at=datetime('now', '-40 days') where id=?").param(old).update();
+        db.sql("update cases set status='CLOSED', closed_at=datetime('now', '-10 days') where id=?").param(recent).update();
+        db.sql("update cases set created_at=datetime('now', '-400 days') where id=?").param(open).update();
+        retention.run();
+        assertEquals(3, count(), "0 means no deletion");
+        db.sql("update settings set retention_days=30").update();
+        retention.run();
+        assertEquals(2, count());
+        assertEquals(404, call(alice, "GET", "/api/cases/" + old, null).status);
+    }
+
+    // --- helpers ---
+
+    record Result(int status, String body, JsonNode json) {}
+
+    int count() {
+        return db.sql("select count(*) from cases").query(Integer.class).single();
+    }
+
+    String input(String code, String reason) {
+        return """
+                {"code":"%s","priority":"HIGH","ageYears":42,"sex":"F","reason":"%s","question":"Conduite à tenir ?",
+                 "clinical":{"redFlags":"Rectorragies"}}""".formatted(code, reason);
+    }
+
+    String create(MockHttpSession s, String code, String reason) throws Exception {
+        var r = call(s, "POST", "/api/cases", input(code, reason));
+        assertEquals(200, r.status, r.body);
+        return r.json.path("id").asString();
+    }
+
+    Result upload(MockHttpSession s, String id, boolean anonymous) throws Exception {
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(20, 10, BufferedImage.TYPE_INT_RGB), "png", out);
+        return perform(multipart("/api/cases/" + id + "/files").file(new MockMultipartFile("file", "x.png", "image/png", out.toByteArray()))
+                .param("anonymous", "" + anonymous).session(s).with(csrf()));
+    }
+
+    void awaitAi(String id, String status) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            if (db.sql("select status from ai_summaries where case_id=?").param(id).query(String.class).single().equals(status)) return;
+            Thread.sleep(50);
+        }
+        fail("AI summary did not reach " + status);
+    }
+
+    String lastToken(String email) {
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(mail, atLeastOnce()).send(eq(email), any(), body.capture());
+        var m = Pattern.compile("#(\\S+)").matcher(body.getValue());
+        assertTrue(m.find());
+        return m.group(1);
+    }
+
+    void activate(String email) throws Exception {
+        assertEquals(200, postJson("/api/auth/password", "{\"token\":\"" + lastToken(email) + "\",\"password\":\"" + PASSWORD + "\"}"));
+    }
+
+    MockHttpSession colleague(String email) throws Exception {
+        assertEquals(200, call(admin, "POST", "/api/admin/invitations", "{\"email\":\"" + email + "\",\"displayName\":\"Dr Test\"}").status);
+        activate(email);
+        return session(login(email, PASSWORD, null));
+    }
+
+    String currentCode() {
+        String secret = db.sql("select totp_secret from users where role='ADMIN'").query(String.class).single();
+        return Totp.code(secret, db.sql("select max(totp_last_step, ?) from users where role='ADMIN'")
+                .param(Instant.now().getEpochSecond() / 30).query(Long.class).single());
+    }
+
+    MockHttpSession loginAdmin() throws Exception {
+        assertEquals(200, postJson("/api/auth/login", login("admin@test.ma", PASSWORD, null))); // creates the secret
+        return session(login("admin@test.ma", PASSWORD, currentCode()));
+    }
+
+    MockHttpSession session(String body) throws Exception {
+        var res = mvc.perform(post("/api/auth/login").with(csrf()).contentType("application/json").content(body)).andReturn();
+        assertEquals(200, res.getResponse().getStatus());
+        return (MockHttpSession) res.getRequest().getSession(false);
+    }
+
+    String login(String email, String password, String code) {
+        return json.createObjectNode().put("email", email).put("password", password).put("code", code).toString();
+    }
+
+    int postJson(String url, String body) throws Exception {
+        return perform(post(url).with(csrf()).contentType("application/json").content(body)).status;
+    }
+
+    Result call(MockHttpSession s, String method, String url, String body) throws Exception {
+        var req = request(HttpMethod.valueOf(method), url).with(csrf());
+        if (s != null) req.session(s);
+        if (body != null) req.contentType("application/json").content(body);
+        return perform(req);
+    }
+
+    Result perform(org.springframework.test.web.servlet.RequestBuilder req) throws Exception {
+        var res = mvc.perform(req).andReturn().getResponse();
+        String body = res.getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        boolean isJson = res.getContentType() != null && res.getContentType().contains("json");
+        return new Result(res.getStatus(), body, isJson ? json.readTree(body) : null);
+    }
+}

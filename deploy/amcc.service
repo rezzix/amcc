@@ -1,0 +1,14 @@
+[Unit]
+Description=AMCC - avis specialise
+
+[Service]
+EnvironmentFile=%h/.config/amcc/amcc.env
+ExecStart=/usr/bin/java -Xmx512m -jar %h/.local/share/amcc/amcc.jar
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
