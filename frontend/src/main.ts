@@ -19,6 +19,7 @@ const router = createRouter({
     { path: '/dossiers/:id', component: () => import('./pages/CaseView.vue') },
     { path: '/dossiers/:id/modifier', component: () => import('./pages/CaseEdit.vue') },
     { path: '/admin', component: () => import('./pages/Admin.vue'), meta: { admin: true } },
+    { path: '/notifications', component: () => import('./pages/Notifications.vue') },
     { path: '/:rest(.*)', redirect: '/dossiers' },
   ],
 })

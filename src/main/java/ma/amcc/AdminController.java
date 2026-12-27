@@ -5,6 +5,8 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -21,11 +23,15 @@ class AdminController {
     record Active(boolean active) {}
     record Settings(@NotBlank @Size(max = 300) String responseTime, @Min(0) @Max(36500) int retentionDays,
                     @Size(max = 100) String aiModel, @Size(max = 8_000) String aiPrompt,
-                    @Min(1) @Max(1000) int maxPendingPerColleague, @Min(1) @Max(1000) int maxPendingTotal) {}
+                    @Min(1) @Max(1000) int maxPendingPerColleague, @Min(1) @Max(1000) int maxPendingTotal,
+                    @NotNull @Pattern(regexp = "DAILY|WEEKLY") String digestFrequency, @Min(1) @Max(7) int digestDay,
+                    @NotNull @Pattern(regexp = "([01]\\d|2[0-3]):[0-5]\\d") String digestTime) {}
     record SettingsRow(String responseTime, int retentionDays, String aiModel, String aiPrompt,
-                       int maxPendingPerColleague, int maxPendingTotal) {}
+                       int maxPendingPerColleague, int maxPendingTotal,
+                       String digestFrequency, int digestDay, String digestTime) {}
     record SettingsOut(String responseTime, int retentionDays, String aiModel, String aiPrompt,
-                       int maxPendingPerColleague, int maxPendingTotal, String defaultAiModel, String defaultAiPrompt) {}
+                       int maxPendingPerColleague, int maxPendingTotal,
+                       String digestFrequency, int digestDay, String digestTime, String defaultAiModel, String defaultAiPrompt) {}
     record LogEntry(OffsetDateTime at, String who, String action, String detail) {}
 
     private final JdbcClient db;
@@ -68,18 +74,23 @@ class AdminController {
     SettingsOut settings() {
         var s = db.sql("select * from settings").query(SettingsRow.class).single();
         return new SettingsOut(s.responseTime(), s.retentionDays(), s.aiModel(), s.aiPrompt(), s.maxPendingPerColleague(),
-                s.maxPendingTotal(), props.ai().model(), AiService.DEFAULT_PROMPT);
+                s.maxPendingTotal(), s.digestFrequency(), s.digestDay(), s.digestTime(), props.ai().model(), AiService.DEFAULT_PROMPT);
     }
 
     @PutMapping("/settings")
     void saveSettings(@AuthenticationPrincipal User admin, @Valid @RequestBody Settings s) {
         db.sql("update settings set response_time=?, retention_days=?, ai_model=coalesce(?, ''), ai_prompt=coalesce(?, ''),"
-                        + " max_pending_per_colleague=?, max_pending_total=?")
+                        + " max_pending_per_colleague=?, max_pending_total=?,"
+                        // A new schedule starts from now: no summary for a time that has already passed.
+                        + " digest_last_sent=case when (digest_frequency, digest_day, digest_time)=(?, ?, ?) then digest_last_sent else datetime('now') end,"
+                        + " digest_frequency=?, digest_day=?, digest_time=?")
                 .params(s.responseTime(), s.retentionDays(), s.aiModel() == null ? null : s.aiModel().strip(), s.aiPrompt() == null ? null : s.aiPrompt().strip(),
-                        s.maxPendingPerColleague(), s.maxPendingTotal())
+                        s.maxPendingPerColleague(), s.maxPendingTotal(), s.digestFrequency(), s.digestDay(), s.digestTime(),
+                        s.digestFrequency(), s.digestDay(), s.digestTime())
                 .update();
         audit.log(admin.id(), "SETTINGS_CHANGED", null, "retention=" + s.retentionDays()
                 + ", limits=" + s.maxPendingPerColleague() + "/" + s.maxPendingTotal()
+                + ", summary=" + s.digestFrequency() + " " + s.digestTime()
                 + (s.aiModel() == null || s.aiModel().isBlank() ? "" : ", ai_model=" + s.aiModel().strip()));
     }
 

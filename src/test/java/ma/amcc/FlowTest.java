@@ -56,6 +56,8 @@ class FlowTest {
     static HttpServer aiServer;
     static volatile String aiRequest;
     static volatile String aiFinish = "stop";
+    static final java.util.Queue<String> pushed = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    static volatile int pushStatus = 201;
 
     @Autowired MockMvc mvc;
     @Autowired JdbcClient db;
@@ -65,6 +67,7 @@ class FlowTest {
     @Autowired Audit audit;
     @Autowired AppProps props;
     @Autowired RetentionJob retention;
+    @Autowired DigestJob digest;
     @MockitoBean MailService mail;
 
     @DynamicPropertySource
@@ -76,6 +79,13 @@ class FlowTest {
             ex.getResponseHeaders().add("Content-Type", "application/json");
             ex.sendResponseHeaders(200, b.length);
             ex.getResponseBody().write(b);
+            ex.close();
+        });
+        aiServer.createContext("/push/", ex -> {
+            boolean ok = ex.getRequestHeaders().getFirst("Authorization").startsWith("vapid t=")
+                    && "aes128gcm".equals(ex.getRequestHeaders().getFirst("Content-Encoding")) && ex.getRequestBody().readAllBytes().length > 100;
+            pushed.add(ex.getRequestURI().getPath() + (ok ? "" : " INVALID"));
+            ex.sendResponseHeaders(pushStatus, -1);
             ex.close();
         });
         aiServer.start();
@@ -95,7 +105,9 @@ class FlowTest {
     @BeforeEach
     void accounts() throws Exception {
         for (String table : new String[] {"audit_log", "cases", "users"}) db.sql("delete from " + table).update(); // the rest cascades
-        db.sql("update settings set retention_days=0, ai_model='', ai_prompt='', max_pending_per_colleague=3, max_pending_total=20").update();
+        db.sql("update settings set retention_days=0, ai_model='', ai_prompt='', max_pending_per_colleague=3, max_pending_total=20, digest_frequency='DAILY', digest_day=6, digest_time='18:00', digest_last_sent=datetime('now')").update();
+        pushed.clear();
+        pushStatus = 201;
         aiFinish = "stop";
         auth.invite("admin@test.ma", "Spécialiste", "ADMIN");
         activate("admin@test.ma");
@@ -106,6 +118,7 @@ class FlowTest {
 
     @Test
     void fullCaseLifecycle() throws Exception {
+        phone("admin@test.ma");
         String id = create(alice, "WXYZ", "Douleurs");
         assertEquals(404, call(admin, "GET", "/api/cases/" + id, null).status, "drafts are invisible to the specialist");
         assertEquals(400, upload(alice, id, false).status);
@@ -113,7 +126,7 @@ class FlowTest {
         assertEquals(200, call(alice, "POST", "/api/cases/" + id + "/submit", null).status);
         awaitAi(id, "DONE");
         assertTrue(aiRequest.contains("Rectorragies") && aiRequest.contains("42 ans"));
-        verify(mail).caseEvent(eq("admin@test.ma"), any(), contains("WXYZ"), any());
+        awaitPushes(1);
 
         var seen = call(admin, "GET", "/api/cases/" + id, null).json;
         assertTrue(seen.path("ai").path("content").asString().contains("TEST-IA"));
@@ -265,7 +278,8 @@ class FlowTest {
     @Test
     void totalQueueIsLimitedAndEditable() throws Exception {
         String settings = """
-                {"responseTime":"x","retentionDays":0,"aiModel":"","aiPrompt":"","maxPendingPerColleague":%d,"maxPendingTotal":%d}""";
+                {"responseTime":"x","retentionDays":0,"aiModel":"","aiPrompt":"","maxPendingPerColleague":%d,"maxPendingTotal":%d,
+                 "digestFrequency":"WEEKLY","digestDay":7,"digestTime":"08:30"}""";
         assertEquals(400, call(admin, "PUT", "/api/admin/settings", settings.formatted(0, 20)).status);
         assertEquals(200, call(admin, "PUT", "/api/admin/settings", settings.formatted(2, 3)).status);
         assertEquals(3, call(admin, "GET", "/api/admin/settings", null).json.path("maxPendingTotal").asInt());
@@ -288,15 +302,16 @@ class FlowTest {
     }
 
     @Test
-    void draftsMessagesAndEmailsAreLimited() throws Exception {
+    void draftsMessagesAndNotificationsAreLimited() throws Exception {
+        phone("admin@test.ma");
         String id = submitted(alice, "ZZZZ");
         for (int i = 0; i < 5; i++) assertEquals(200, call(alice, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"m\"}").status);
         assertEquals(409, call(alice, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"m\"}").status);
-        verify(mail, times(1)).caseEvent(eq("admin@test.ma"), any(), any(), any());
+        awaitPushes(1);
         call(admin, "GET", "/api/cases/" + id, null);
         call(admin, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"ok\"}");
         assertEquals(200, call(alice, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"m\"}").status);
-        verify(mail, times(2)).caseEvent(eq("admin@test.ma"), any(), any(), any());
+        awaitPushes(2);
         for (char ch = 'A'; ch < 'K'; ch++) create(alice, "AAA" + ch, "x");
         assertEquals(409, call(alice, "POST", "/api/cases", input("BBBB", "x")).status);
     }
@@ -356,7 +371,90 @@ class FlowTest {
         assertEquals(404, call(alice, "GET", "/api/cases/" + old, null).status);
     }
 
+    @Test
+    void colleaguesGetANotificationOrElseAnEmail() throws Exception {
+        String id = submitted(alice, "AAAA");
+        String ask = "{\"text\":\"Mon avis\",\"publish\":true}";
+        call(admin, "PUT", "/api/admin/cases/" + id + "/answer", ask);
+        verify(mail, timeout(3000).times(1)).caseEvent(eq("alice@test.ma"), any(), contains("AAAA"), any());
+
+        phone("alice@test.ma");
+        call(admin, "PUT", "/api/admin/cases/" + id + "/answer", ask);
+        awaitPushes(1);
+        verify(mail, after(300).times(1)).caseEvent(any(), any(), any(), any());
+
+        pushStatus = 410; // the app was removed from the phone
+        call(admin, "PUT", "/api/admin/cases/" + id + "/answer", ask);
+        verify(mail, timeout(3000).times(2)).caseEvent(eq("alice@test.ma"), any(), any(), any());
+        assertEquals(0, db.sql("select count(*) from push_subscriptions").query(Integer.class).single());
+    }
+
+    @Test
+    void onlyRealPushServicesAreAccepted() throws Exception {
+        String key = WebPush.B64.encodeToString(WebPush.encode((java.security.interfaces.ECPublicKey) WebPush.newKeys().getPublic()));
+        String body = "{\"endpoint\":\"%s\",\"p256dh\":\"" + key + "\",\"auth\":\"BTBZMqHH6r4Tts7J_aSIgg\"}";
+        for (String bad : new String[] {"http://fcm.googleapis.com/x", "https://localhost/x", "https://evil.test/?.push.apple.com",
+                "https://fcm.googleapis.com.evil.test/x", "https://fcm.googleapis.com@evil.test/x", "https://fcm.googleapis.com:22/x"})
+            assertEquals(400, call(alice, "POST", "/api/push/subscribe", body.formatted(bad)).status, bad);
+        String good = body.formatted("https://fcm.googleapis.com/fcm/send/abc");
+        assertEquals(400, call(alice, "POST", "/api/push/subscribe", good.replace(key, "AAAA")).status);
+        assertEquals(401, call(null, "GET", "/api/push/key", null).status);
+        assertEquals(200, call(alice, "POST", "/api/push/subscribe", good).status);
+        assertEquals(200, call(bob, "POST", "/api/push/subscribe", good).status);
+        assertEquals("bob@test.ma", db.sql("select u.email from push_subscriptions p join users u on u.id=p.user_id").query(String.class).single());
+        call(alice, "POST", "/api/push/unsubscribe", "{\"endpoint\":\"https://fcm.googleapis.com/fcm/send/abc\"}");
+        assertEquals(1, db.sql("select count(*) from push_subscriptions").query(Integer.class).single(), "only the owner can remove it");
+        for (int i = 0; i < 12; i++) call(alice, "POST", "/api/push/subscribe", body.formatted("https://fcm.googleapis.com/fcm/send/" + i));
+        assertEquals(11, db.sql("select count(*) from push_subscriptions").query(Integer.class).single(), "10 devices each");
+    }
+
+    @Test
+    void summaryEmailIsSentOnceAndOnlyWhenSomethingWaits() throws Exception {
+        var evening = java.time.ZonedDateTime.now(DigestJob.ZONE).plusDays(2).with(java.time.LocalTime.of(18, 0));
+        digest.run(evening);
+        verify(mail, never()).send(any(), contains("résumé"), any());
+
+        submitted(alice, "AAAA");
+        create(alice, "BBBB", "x");
+        digest.run(evening.plusHours(1));
+        verify(mail, never()).send(any(), contains("résumé"), any());
+        digest.run(evening.plusDays(1));
+        digest.run(evening.plusDays(1).plusMinutes(1));
+        var text = ArgumentCaptor.forClass(String.class);
+        verify(mail, times(1)).send(eq("admin@test.ma"), contains("résumé"), text.capture());
+        assertTrue(text.getValue().contains("AAAA (prioritaire)") && !text.getValue().contains("BBBB") && !text.getValue().contains("Rectorragies"), text.getValue());
+        verify(mail, never()).caseEvent(eq("admin@test.ma"), any(), any(), any());
+    }
+
+    @Test
+    void changingTheScheduleDoesNotSendAPastSummary() throws Exception {
+        submitted(alice, "AAAA");
+        db.sql("update settings set digest_last_sent='2020-01-01 00:00:00'").update();
+        String body = """
+                {"responseTime":"x","retentionDays":0,"aiModel":"","aiPrompt":"","maxPendingPerColleague":3,"maxPendingTotal":20,
+                 "digestFrequency":"DAILY","digestDay":6,"digestTime":"%s"}""";
+        assertEquals(400, call(admin, "PUT", "/api/admin/settings", body.formatted("25:00")).status);
+        assertEquals(200, call(admin, "PUT", "/api/admin/settings", body.formatted("07:15")).status);
+        digest.run(java.time.ZonedDateTime.now(DigestJob.ZONE));
+        verify(mail, never()).send(any(), contains("résumé"), any());
+    }
+
     // --- helpers ---
+
+    /** Registers a device whose push service is the local test server. */
+    void phone(String email) throws Exception {
+        db.sql("insert into push_subscriptions(id, user_id, endpoint, p256dh, auth) select ?, id, ?, ?, 'BTBZMqHH6r4Tts7J_aSIgg' from users where email=?")
+                .params(UUID.randomUUID(), "http://127.0.0.1:" + aiServer.getAddress().getPort() + "/push/" + email,
+                        WebPush.B64.encodeToString(WebPush.encode((java.security.interfaces.ECPublicKey) WebPush.newKeys().getPublic())), email).update();
+    }
+
+    /** Waits a little longer than needed, to notice notifications that should not have been sent. */
+    void awaitPushes(int expected) throws Exception {
+        for (int i = 0; i < 60 && pushed.size() < expected; i++) Thread.sleep(50);
+        Thread.sleep(200);
+        assertEquals(expected, pushed.size(), pushed.toString());
+        assertTrue(pushed.stream().noneMatch(p -> p.contains("INVALID")));
+    }
 
     record Result(int status, String body, JsonNode json) {}
 

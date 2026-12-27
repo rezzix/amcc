@@ -11,7 +11,7 @@ const { busy, error, run } = useAction()
 const tab = ref<Tab>('users')
 const members = ref<Member[] | null>(null)
 const entries = ref<Entry[] | null>(null)
-interface Settings { responseTime: string; retentionDays: number; aiModel: string; aiPrompt: string; maxPendingPerColleague: number; maxPendingTotal: number; defaultAiModel: string; defaultAiPrompt: string }
+interface Settings { responseTime: string; retentionDays: number; aiModel: string; aiPrompt: string; maxPendingPerColleague: number; maxPendingTotal: number; digestFrequency: 'DAILY' | 'WEEKLY'; digestDay: number; digestTime: string; defaultAiModel: string; defaultAiPrompt: string }
 const settings = ref<Settings | null>(null)
 const name = ref('')
 const email = ref('')
@@ -78,6 +78,13 @@ const saveSettings = async () => { saved.value = await run(() => api('PUT', '/ad
       <label>{{ $t('admin.maxTotal') }}<input v-model.number="settings.maxPendingTotal" type="number" min="1" max="1000" step="1" required /></label>
     </div>
     <p class="muted">{{ $t('admin.limitsHelp') }}</p>
+    <h2>{{ $t('admin.digestTitle') }}</h2>
+    <div class="grid">
+      <label>{{ $t('admin.digestFrequency') }}<select v-model="settings.digestFrequency"><option value="DAILY">{{ $t('admin.daily') }}</option><option value="WEEKLY">{{ $t('admin.weekly') }}</option></select></label>
+      <label v-if="settings.digestFrequency === 'WEEKLY'">{{ $t('admin.digestDay') }}<select v-model.number="settings.digestDay"><option v-for="d in 7" :key="d" :value="d">{{ $t('day.' + d) }}</option></select></label>
+      <label>{{ $t('admin.digestTime') }}<input v-model="settings.digestTime" type="time" required /></label>
+    </div>
+    <p class="muted">{{ $t('admin.digestHelp') }}</p>
     <h2>{{ $t('admin.aiTitle') }}</h2>
     <label>{{ $t('admin.aiModel') }}<input v-model="settings.aiModel" :placeholder="settings.defaultAiModel" maxlength="100" /></label>
     <p class="muted">{{ $t('admin.aiModelHelp', { model: settings.defaultAiModel }) }}</p>

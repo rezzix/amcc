@@ -18,7 +18,7 @@ small, .small { font-size: .85rem; }
 
 .top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; background: var(--brand); padding: .6rem max(1rem, env(safe-area-inset-left)); padding-top: max(.6rem, env(safe-area-inset-top)); }
 .top a, .top .link { font-weight: 400; min-height: 0; color: #fff; text-decoration: none; padding: .5rem 0; }
-.top nav { display: flex; gap: 1.1rem; }
+.top nav { display: flex; flex-wrap: wrap; column-gap: 1.1rem; }
 .top nav a.router-link-active { text-decoration: underline; text-underline-offset: .35rem; text-decoration-thickness: 2px; }
 .top .brand { font-weight: 700; letter-spacing: .12em; }
 main { max-width: 1200px; margin: 0 auto; padding: 1.25rem 1rem 4rem; display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }

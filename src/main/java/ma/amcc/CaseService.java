@@ -217,7 +217,7 @@ class CaseService {
         return List.of();
     }
 
-    /** Returns false when the recipient already has unread news on this case, so no new email is needed. */
+    /** Returns false when the recipient already has unread news on this case, so no new notification is needed. */
     @Transactional
     public boolean message(User user, UUID id, String body) {
         var c = load(user, id);

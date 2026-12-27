@@ -28,7 +28,14 @@ No `sudo` needed: AMCC runs as a systemd service of your own account. The script
 
 ## Limits
 
-By default a colleague can have 3 cases pending and the queue holds 20 in total; both are editable in Administration > Réglages. A case is pending until the advice is given, including while details are requested. Also fixed in `CaseService.java`: 10 drafts per colleague and 5 messages in a row without a reply. The specialist gets one email per case until it is opened, not one per message.
+By default a colleague can have 3 cases pending and the queue holds 20 in total; both are editable in Administration > Réglages. A case is pending until the advice is given, including while details are requested. Also fixed in `CaseService.java`: 10 drafts per colleague and 5 messages in a row without a reply. The specialist gets one notification per case until it is opened, not one per message.
+
+## Notifications and emails
+
+- Everyone can turn on notifications for their phone or browser on the Notifications page. They need HTTPS; on iPhone (iOS 16.4+), the app must first be added to the home screen from Safari.
+- Specialist: a notification for each event, plus one summary email per day or week. Frequency, day and time (Morocco) are set in Administration > Réglages. No email is sent when nothing is waiting.
+- Colleagues: a notification, or an immediate email if none of their devices can receive it. Invitations and password resets are always emails.
+- The server must be able to reach Google, Apple, Mozilla and Microsoft push services over HTTPS. Messages are encrypted and contain only the case code.
 
 ## AI
 

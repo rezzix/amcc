@@ -26,14 +26,14 @@ class CaseController {
     private final CaseService cases;
     private final AttachmentService files;
     private final AiService ai;
-    private final MailService mail;
+    private final Notifier notifier;
     private final JdbcClient db;
 
-    CaseController(CaseService cases, AttachmentService files, AiService ai, MailService mail, JdbcClient db) {
+    CaseController(CaseService cases, AttachmentService files, AiService ai, Notifier notifier, JdbcClient db) {
         this.cases = cases;
         this.files = files;
         this.ai = ai;
-        this.mail = mail;
+        this.notifier = notifier;
         this.db = db;
     }
 
@@ -150,15 +150,11 @@ class CaseController {
         return cases.ai(id);
     }
 
-    private void notifyOwner(User user, UUID id, String subject, String sentence) {
-        var c = cases.load(user, id);
-        mail.caseEvent(c.ownerEmail(), "AMCC : " + subject.toLowerCase(), sentence.formatted(c.code()), id);
+    private void notifyOwner(User user, UUID id, String title, String sentence) {
+        notifier.owner(cases.load(user, id), title, sentence);
     }
 
-    private void notifyAdmins(User user, UUID id, String subject, String sentence) {
-        var c = cases.load(user, id);
-        String prefix = c.priority().equals("HIGH") ? "[Prioritaire] " : "";
-        db.sql("select email from users where role='ADMIN' and status='ACTIVE'").query(String.class).list()
-                .forEach(to -> mail.caseEvent(to, prefix + "AMCC : " + subject.toLowerCase(), sentence.formatted(c.code()), id));
+    private void notifyAdmins(User user, UUID id, String title, String sentence) {
+        notifier.specialist(cases.load(user, id), title, sentence);
     }
 }
