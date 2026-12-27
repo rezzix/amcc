@@ -20,18 +20,24 @@ class AdminController {
     record Member(UUID id, String email, String displayName, String status, OffsetDateTime createdAt, long caseCount) {}
     record Active(boolean active) {}
     record Settings(@NotBlank @Size(max = 300) String responseTime, @Min(0) @Max(36500) int retentionDays,
-                    @Size(max = 2_000) String aiModel, @Size(max = 8_000) String aiPrompt) {}
-    record SettingsOut(String responseTime, int retentionDays, String aiModel, String aiPrompt, String defaultAiModel, String defaultAiPrompt) {}
+                    @Size(max = 100) String aiModel, @Size(max = 8_000) String aiPrompt,
+                    @Min(1) @Max(1000) int maxPendingPerColleague, @Min(1) @Max(1000) int maxPendingTotal) {}
+    record SettingsRow(String responseTime, int retentionDays, String aiModel, String aiPrompt,
+                       int maxPendingPerColleague, int maxPendingTotal) {}
+    record SettingsOut(String responseTime, int retentionDays, String aiModel, String aiPrompt,
+                       int maxPendingPerColleague, int maxPendingTotal, String defaultAiModel, String defaultAiPrompt) {}
     record LogEntry(OffsetDateTime at, String who, String action, String detail) {}
 
     private final JdbcClient db;
     private final AuthService auth;
     private final Audit audit;
+    private final AppProps props;
 
-    AdminController(JdbcClient db, AuthService auth, Audit audit) {
+    AdminController(JdbcClient db, AuthService auth, Audit audit, AppProps props) {
         this.db = db;
         this.auth = auth;
         this.audit = audit;
+        this.props = props;
     }
 
     @GetMapping("/users")
@@ -60,21 +66,20 @@ class AdminController {
 
     @GetMapping("/settings")
     SettingsOut settings() {
-        var ai = db.sql("select ai_model, ai_prompt from settings").query().singleRow();
-        return new SettingsOut(
-                db.sql("select response_time from settings").query(String.class).single(),
-                db.sql("select retention_days from settings").query(Integer.class).single(),
-                String.valueOf(ai.getOrDefault("ai_model", "")),
-                String.valueOf(ai.getOrDefault("ai_prompt", "")),
-                AiService.DEFAULT_MODEL, AiService.DEFAULT_PROMPT);
+        var s = db.sql("select * from settings").query(SettingsRow.class).single();
+        return new SettingsOut(s.responseTime(), s.retentionDays(), s.aiModel(), s.aiPrompt(), s.maxPendingPerColleague(),
+                s.maxPendingTotal(), props.ai().model(), AiService.DEFAULT_PROMPT);
     }
 
     @PutMapping("/settings")
     void saveSettings(@AuthenticationPrincipal User admin, @Valid @RequestBody Settings s) {
-        db.sql("update settings set response_time=?, retention_days=?, ai_model=coalesce(?, ''), ai_prompt=coalesce(?, '')")
-                .params(s.responseTime(), s.retentionDays(), s.aiModel() == null ? null : s.aiModel().strip(), s.aiPrompt() == null ? null : s.aiPrompt().strip())
+        db.sql("update settings set response_time=?, retention_days=?, ai_model=coalesce(?, ''), ai_prompt=coalesce(?, ''),"
+                        + " max_pending_per_colleague=?, max_pending_total=?")
+                .params(s.responseTime(), s.retentionDays(), s.aiModel() == null ? null : s.aiModel().strip(), s.aiPrompt() == null ? null : s.aiPrompt().strip(),
+                        s.maxPendingPerColleague(), s.maxPendingTotal())
                 .update();
         audit.log(admin.id(), "SETTINGS_CHANGED", null, "retention=" + s.retentionDays()
+                + ", limits=" + s.maxPendingPerColleague() + "/" + s.maxPendingTotal()
                 + (s.aiModel() == null || s.aiModel().isBlank() ? "" : ", ai_model=" + s.aiModel().strip()));
     }
 

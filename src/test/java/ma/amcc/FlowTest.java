@@ -95,7 +95,7 @@ class FlowTest {
     @BeforeEach
     void accounts() throws Exception {
         for (String table : new String[] {"audit_log", "cases", "users"}) db.sql("delete from " + table).update(); // the rest cascades
-        db.sql("update settings set retention_days=0").update();
+        db.sql("update settings set retention_days=0, ai_model='', ai_prompt='', max_pending_per_colleague=3, max_pending_total=20").update();
         aiFinish = "stop";
         auth.invite("admin@test.ma", "Spécialiste", "ADMIN");
         activate("admin@test.ma");
@@ -227,6 +227,90 @@ class FlowTest {
         assertEquals(403, perform(post("/api/auth/login").contentType("application/json").content(login("bob@test.ma", PASSWORD, null))).status, "CSRF");
     }
 
+    String submitted(MockHttpSession s, String code) throws Exception {
+        String id = create(s, code, "x");
+        assertEquals(200, submit(s, id));
+        return id;
+    }
+
+    int submit(MockHttpSession s, String id) throws Exception {
+        return call(s, "POST", "/api/cases/" + id + "/submit", null).status;
+    }
+
+    @Test
+    void colleagueCannotExceedPendingLimit() throws Exception {
+        String a = submitted(alice, "AAAA");
+        submitted(alice, "BBBB");
+        submitted(alice, "CCCC");
+        String extra = create(alice, "DDDD", "x");
+        assertEquals(409, submit(alice, extra));
+        assertEquals("DRAFT", call(alice, "GET", "/api/cases/" + extra, null).json.path("status").asString(), "the draft is kept");
+        assertFalse(call(alice, "GET", "/api/form", null).json.path("full").asString().isEmpty());
+        assertEquals("", call(bob, "GET", "/api/form", null).json.path("full").asString());
+        submitted(bob, "AAAA");
+
+        // Asking for details keeps the place, and sending them back is never blocked.
+        call(admin, "POST", "/api/admin/cases/" + a + "/request-info", "{\"text\":\"?\"}");
+        assertEquals(409, submit(alice, extra));
+        assertEquals(200, submit(alice, a));
+
+        String answer = "{\"text\":\"ok\",\"publish\":true}";
+        call(admin, "PUT", "/api/admin/cases/" + a + "/answer", answer);
+        assertEquals(200, submit(alice, extra), "advice frees a place");
+        call(alice, "POST", "/api/cases/" + a + "/close", null);
+        assertEquals(409, call(alice, "POST", "/api/cases/" + a + "/reopen", null).status, "reopening is not a way around");
+        assertEquals(200, call(admin, "POST", "/api/cases/" + a + "/reopen", null).status);
+    }
+
+    @Test
+    void totalQueueIsLimitedAndEditable() throws Exception {
+        String settings = """
+                {"responseTime":"x","retentionDays":0,"aiModel":"","aiPrompt":"","maxPendingPerColleague":%d,"maxPendingTotal":%d}""";
+        assertEquals(400, call(admin, "PUT", "/api/admin/settings", settings.formatted(0, 20)).status);
+        assertEquals(200, call(admin, "PUT", "/api/admin/settings", settings.formatted(2, 3)).status);
+        assertEquals(3, call(admin, "GET", "/api/admin/settings", null).json.path("maxPendingTotal").asInt());
+        submitted(alice, "AAAA");
+        submitted(alice, "BBBB");
+        submitted(bob, "CCCC");
+        assertEquals(409, submit(bob, create(bob, "DDDD", "x")));
+    }
+
+    @Test
+    void simultaneousSubmissionsCannotExceedTheLimit() throws Exception {
+        var ids = new java.util.ArrayList<String>();
+        for (char ch = 'A'; ch < 'I'; ch++) ids.add(create(alice, "AAA" + ch, "x"));
+        int ok = 0;
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(8)) {
+            var results = ids.stream().map(id -> pool.submit(() -> submit(alice, id))).toList();
+            for (var r : results) if (r.get() == 200) ok++;
+        }
+        assertEquals(3, ok);
+    }
+
+    @Test
+    void draftsMessagesAndEmailsAreLimited() throws Exception {
+        String id = submitted(alice, "ZZZZ");
+        for (int i = 0; i < 5; i++) assertEquals(200, call(alice, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"m\"}").status);
+        assertEquals(409, call(alice, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"m\"}").status);
+        verify(mail, times(1)).caseEvent(eq("admin@test.ma"), any(), any(), any());
+        call(admin, "GET", "/api/cases/" + id, null);
+        call(admin, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"ok\"}");
+        assertEquals(200, call(alice, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"m\"}").status);
+        verify(mail, times(2)).caseEvent(eq("admin@test.ma"), any(), any(), any());
+        for (char ch = 'A'; ch < 'K'; ch++) create(alice, "AAA" + ch, "x");
+        assertEquals(409, call(alice, "POST", "/api/cases", input("BBBB", "x")).status);
+    }
+
+    @Test
+    void aiModelComesFromSettingsThenServerConfiguration() throws Exception {
+        awaitAi(submitted(alice, "AAAA"), "DONE");
+        assertEquals(props.ai().model(), json.readTree(aiRequest).path("model").asString());
+        db.sql("update settings set ai_model='other-model', ai_prompt='MON PROMPT'").update();
+        awaitAi(submitted(alice, "BBBB"), "DONE");
+        assertEquals("other-model", json.readTree(aiRequest).path("model").asString());
+        assertTrue(aiRequest.contains("MON PROMPT"));
+    }
+
     @Test
     void duplicateCodesAreRefusedPerColleague() throws Exception {
         String id = create(alice, "WXYZ", "x");
@@ -244,7 +328,7 @@ class FlowTest {
         call(alice, "POST", "/api/cases/" + id + "/submit", null);
         try (var pool = java.util.concurrent.Executors.newFixedThreadPool(12)) {
             var results = new java.util.ArrayList<java.util.concurrent.Future<Integer>>();
-            for (int i = 0; i < 60; i++) results.add(pool.submit(() -> call(alice, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"m\"}").status));
+            for (int i = 0; i < 60; i++) results.add(pool.submit(() -> call(admin, "POST", "/api/cases/" + id + "/messages", "{\"text\":\"m\"}").status));
             for (var r : results) assertEquals(200, r.get());
         }
         assertEquals(60, db.sql("select count(*) from messages").query(Integer.class).single());

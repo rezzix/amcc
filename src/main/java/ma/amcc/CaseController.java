@@ -38,8 +38,9 @@ class CaseController {
     }
 
     @GetMapping("/form")
-    Map<String, Object> form() {
-        return Map.of("sections", CaseForm.SECTIONS, "code", cases.newCode(),
+    Map<String, Object> form(@AuthenticationPrincipal User user) {
+        String full = user.admin() ? null : cases.quota(user).problem();
+        return Map.of("full", full == null ? "" : full, "sections", CaseForm.SECTIONS, "code", cases.newCode(),
                 "responseTime", db.sql("select response_time from settings").query(String.class).single());
     }
 
@@ -81,7 +82,7 @@ class CaseController {
 
     @PostMapping("/cases/{id}/messages")
     void message(@AuthenticationPrincipal User user, @PathVariable UUID id, @Valid @RequestBody Text body) {
-        cases.message(user, id, body.text());
+        if (!cases.message(user, id, body.text())) return;
         if (user.admin()) notifyOwner(user, id, "Nouveau message", "Le spécialiste a écrit un message sur le dossier %s.");
         else notifyAdmins(user, id, "Nouveau message", "Un confrère a écrit un message sur le dossier %s.");
     }

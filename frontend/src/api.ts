@@ -4,7 +4,7 @@ export interface User { id: string; email: string; displayName: string; role: 'A
 export type Status = 'DRAFT' | 'SUBMITTED' | 'MORE_INFO' | 'ANSWERED' | 'CLOSED'
 export type Priority = 'LOW' | 'NORMAL' | 'HIGH'
 export interface Field { key: string; label: string; type: 'text' | 'textarea' | 'checks'; hint: string; options: string[] }
-export interface Form { sections: { title: string; fields: Field[] }[]; code: string; responseTime: string }
+export interface Form { sections: { title: string; fields: Field[] }[]; code: string; responseTime: string; /** why sending is blocked, or empty */ full: string }
 export interface Item { id: string; ownerName: string; code: string; status: Status; priority: Priority; ageYears: number | null; sex: string | null; reason: string; unread: boolean; createdAt: string; submittedAt: string | null }
 export interface Ai { status: 'PENDING' | 'DONE' | 'FAILED'; content: string | null; model: string | null }
 export interface CaseFile { id: string; contentType: string; size: number }

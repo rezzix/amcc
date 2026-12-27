@@ -48,9 +48,6 @@ class AiService {
             CHC = carcinome hépatocellulaire ; VHB/VHC = virus de l'hépatite B/C ; TDM = scanner ; TP = taux de prothrombine.
             Si une autre abréviation est ambiguë, dis-le au lieu de deviner.""";
 
-    /** Modèle intégré, utilisé quand le champ « ai_model » des réglages est vide. */
-    static final String DEFAULT_MODEL = "deepseek-flash";
-
     private final JdbcClient db;
     private final CaseService cases;
     private final AppProps.Ai config;
@@ -91,8 +88,9 @@ class AiService {
             var s = db.sql("select ai_model, ai_prompt from settings").query().singleRow();
             String model = String.valueOf(s.getOrDefault("ai_model", "")).strip();
             String prompt = String.valueOf(s.getOrDefault("ai_prompt", "")).strip();
-            String content = ask(describe(caseId), prompt.isBlank() ? DEFAULT_PROMPT : prompt);
-            save(caseId, run, "DONE", content, model.isBlank() ? DEFAULT_MODEL : model);
+            if (model.isBlank()) model = config.model();
+            String content = ask(describe(caseId), prompt.isBlank() ? DEFAULT_PROMPT : prompt, model);
+            save(caseId, run, "DONE", content, model);
         } catch (Exception e) {
             log.warn("AI summary failed for case {}: {}", caseId, e instanceof IllegalStateException ? e.getMessage() : e.getClass().getSimpleName());
             save(caseId, run, "FAILED", null, null);
@@ -104,8 +102,8 @@ class AiService {
                 .param("s", status).param("c", content).param("m", model).param("id", caseId).param("run", run).update();
     }
 
-    private String ask(String dossier, String prompt) {
-        var body = new HashMap<String, Object>(Map.of("model", model(), "stream", false, "messages", List.of(
+    private String ask(String dossier, String prompt, String model) {
+        var body = new HashMap<String, Object>(Map.of("model", model, "stream", false, "messages", List.of(
                 Map.of("role", "system", "content", prompt),
                 Map.of("role", "user", "content", "<dossier>\n" + dossier + "\n</dossier>"))));
         if (config.reasoningEffort() != null && !config.reasoningEffort().isBlank())
@@ -143,11 +141,5 @@ class AiService {
                 .param(caseId).query(String.class).list();
         if (!messages.isEmpty()) sb.append("\n# Échanges\n").append(String.join("\n", messages));
         return Identifiers.redact(sb.toString());
-    }
-
-    /** Current model: settings field, or the built-in default when left empty. */
-    String model() {
-        var m = db.sql("select ai_model from settings").query(String.class).optional().orElse("").strip();
-        return m.isBlank() ? DEFAULT_MODEL : m;
     }
 }

@@ -122,6 +122,7 @@ onBeforeRouteLeave((to) => !dirty.value || to.path === '/connexion' || confirm(t
   <p v-if="!form && error" class="alert" role="alert">{{ error }} <button class="link" @click="load">{{ $t('app.retry') }}</button></p>
   <form v-if="form" class="stack" @submit.prevent="submit(false)">
     <div class="notice urgent"><strong>{{ $t('edit.emergency') }}</strong><br />{{ form.responseTime }}</div>
+    <div v-if="status === 'DRAFT' && form.full" class="notice urgent">{{ form.full }}</div>
     <div v-if="status === 'MORE_INFO'" class="notice">{{ $t('edit.infoRequested') }}<blockquote v-if="lastMessage">{{ lastMessage }}</blockquote></div>
 
     <section class="card">

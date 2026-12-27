@@ -26,7 +26,13 @@ No `sudo` needed: AMCC runs as a systemd service of your own account. The script
 - Confirm the CNDP formalities and the retention period. Automatic deletion is off until you set a number of days in Administration > Réglages. It only applies to closed cases.
 - Lost authenticator (run on the database file): `update users set totp_enabled=false, totp_secret=null where role='ADMIN';`
 
+## Limits
+
+By default a colleague can have 3 cases pending and the queue holds 20 in total; both are editable in Administration > Réglages. A case is pending until the advice is given, including while details are requested. Also fixed in `CaseService.java`: 10 drafts per colleague and 5 messages in a row without a reply. The specialist gets one email per case until it is opened, not one per message.
+
 ## AI
+
+The model and prompt can be changed in Administration > Réglages. When the model field is empty, `AI_MODEL` is used.
 
 Any OpenAI-compatible API works through the `AI_*` settings. Ollama models tagged `cloud` send data outside the server. Likely identifiers (emails, phones, ID numbers, "Mme X") are masked before sending, but a bare name is not detected.
 

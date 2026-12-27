@@ -44,6 +44,19 @@ class CaseService {
                   OffsetDateTime createdAt, OffsetDateTime submittedAt, OffsetDateTime answeredAt,
                   OffsetDateTime closedAt, List<Message> messages, List<File> files, Ai ai) {}
 
+    /** A case is pending until the advice is given, including while the colleague is adding details. */
+    record Quota(int mine, int maxMine, int total, int maxTotal) {
+        String problem() {
+            if (mine >= maxMine) return "Vous avez déjà " + mine + " dossier(s) en attente d'avis (maximum " + maxMine
+                    + "). Vous pourrez envoyer celui-ci dès qu'un avis sera rendu.";
+            if (total >= maxTotal) return "La file d'attente du spécialiste est complète. Votre brouillon est conservé : réessayez plus tard.";
+            return null;
+        }
+    }
+
+    private static final int MAX_DRAFTS = 10;
+    private static final int MAX_UNANSWERED_MESSAGES = 5;
+
     private static final String SELECT = """
             select c.id, c.owner_id, u.display_name as owner_name, u.email as owner_email, c.code, c.status, c.priority,
               c.age_years, c.sex, c.reason, c.question, c.clinical as clinical, c.answer, c.answer_draft,
@@ -123,8 +136,26 @@ class CaseService {
         return json.readValue(clinical, new TypeReference<>() {});
     }
 
-    UUID create(User user, Input in) {
+    Quota quota(User user) {
+        return db.sql("""
+                select (select count(*) from cases where status in ('SUBMITTED','MORE_INFO') and owner_id=?) as mine,
+                  max_pending_per_colleague as max_mine,
+                  (select count(*) from cases where status in ('SUBMITTED','MORE_INFO')) as total,
+                  max_pending_total as max_total
+                from settings""").param(user.id()).query(Quota.class).single();
+    }
+
+    /** Must run in the same transaction as the status change, so simultaneous requests cannot both pass. */
+    private void requireRoom(User user) {
+        String problem = quota(user).problem();
+        if (problem != null) throw ApiException.conflict(problem);
+    }
+
+    @Transactional
+    public UUID create(User user, Input in) {
         if (user.admin()) throw new ApiException(HttpStatus.FORBIDDEN, "Seuls les confrères créent des dossiers.");
+        if (db.sql("select count(*) from cases where owner_id=? and status='DRAFT'").param(user.id()).query(Integer.class).single() >= MAX_DRAFTS)
+            throw ApiException.conflict("Vous avez déjà " + MAX_DRAFTS + " brouillons. Envoyez-en ou supprimez-en un.");
         try {
             UUID id = db.sql("""
                     insert into cases(id, owner_id, code, priority, age_years, sex, reason, question, clinical)
@@ -175,6 +206,8 @@ class CaseService {
     public List<String> submit(User user, UUID id, boolean confirmed) {
         var c = load(user, id);
         requireOwner(user, c, "DRAFT", "MORE_INFO");
+        // A case sent back for details already holds its place in the queue.
+        if (c.status().equals("DRAFT")) requireRoom(user);
         if (c.ageYears() == null || c.sex() == null || c.reason().isBlank() || c.question().isBlank())
             throw ApiException.bad("Renseignez l'âge, le sexe, le motif et votre question avant d'envoyer.");
         var suspects = Identifiers.find(String.join("\n", c.reason(), c.question(), String.join("\n", clinical(c).values())));
@@ -184,15 +217,28 @@ class CaseService {
         return List.of();
     }
 
+    /** Returns false when the recipient already has unread news on this case, so no new email is needed. */
     @Transactional
-    public void message(User user, UUID id, String body) {
+    public boolean message(User user, UUID id, String body) {
         var c = load(user, id);
         if (c.status().equals("DRAFT") || c.status().equals("CLOSED"))
             throw ApiException.conflict("Rouvrez ou envoyez le dossier avant d'écrire un message.");
+        if (!user.admin() && unanswered(c) >= MAX_UNANSWERED_MESSAGES)
+            throw ApiException.conflict("Vous avez envoyé " + MAX_UNANSWERED_MESSAGES + " messages sans réponse. Attendez celle du spécialiste.");
         db.sql("insert into messages(id, case_id, author_id, body) values (?, ?, ?, ?)").params(UUID.randomUUID(), id, user.id(), body.strip()).update();
         db.sql("update cases set updated_at=datetime('now'), " + (user.admin() ? "owner_unread" : "admin_unread") + "=true where id=?")
                 .param(id).update();
         audit.log(user.id(), "MESSAGE_SENT", id, c.code());
+        return user.admin() ? !c.ownerUnread() : !c.adminUnread();
+    }
+
+    /** Colleague messages since the specialist last wrote or gave advice. */
+    private int unanswered(Row c) {
+        return db.sql("""
+                select count(*) from messages m join cases c on c.id = m.case_id
+                where c.id = :id and m.author_id = c.owner_id and (c.answered_at is null or m.created_at > c.answered_at)
+                  and m.rowid > coalesce((select max(rowid) from messages where case_id = :id and author_id <> c.owner_id), 0)""")
+                .param("id", c.id()).query(Integer.class).single();
     }
 
     @Transactional
@@ -225,6 +271,7 @@ class CaseService {
     @Transactional
     public void reopen(User user, UUID id) {
         var c = load(user, id);
+        if (!user.admin()) requireRoom(user);
         move(id, "SUBMITTED", "closed_at=null, submitted_at=datetime('now'), " + (user.admin() ? "owner_unread" : "admin_unread") + "=true", "CLOSED");
         audit.log(user.id(), "CASE_REOPENED", id, c.code());
     }
