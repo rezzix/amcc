@@ -7,19 +7,22 @@ import java.util.stream.Collectors;
 /** Single definition of the clinical form, used by the web page, validation and the AI prompt. */
 final class CaseForm {
     /** type: text, textarea or checks (selected options joined with "; "). */
-    record Field(String key, String label, String type, String hint, List<String> options) {}
+    record Field(String key, String label, String type, String hint, List<String> options, boolean required) {}
     record Section(String title, List<Field> fields) {}
 
     private CaseForm() {}
 
     static final List<Section> SECTIONS = List.of(
             new Section("Symptômes et signes d'alerte", List.of(
-                    area("symptoms", "Symptômes", "Douleur (siège, type), pyrosis, nausées, ballonnements…"),
+                    new Field("symptoms", "Symptômes", "textarea",
+                            "Douleur (siège, type), pyrosis, nausées, ballonnements, nombre de selles par jour…", List.of(), true),
                     text("duration", "Durée et évolution", "Ex. : 3 mois, aggravation progressive"),
-                    area("transit", "Transit", "Diarrhée, constipation, fréquence, aspect des selles"),
-                    new Field("redFlags", "Signes d'alerte", "checks", "", List.of("Amaigrissement", "Rectorragies", "Méléna",
+                    // Older cases hold free text under this key; it is kept and still displayed.
+                    checks("transit", "Troubles du transit", "Diarrhée", "Constipation", "Alternance diarrhée-constipation",
+                            "Selles impérieuses", "Glaires", "Selles grasses", "Faux besoins", "Incontinence fécale", "Arrêt des matières et des gaz"),
+                    checks("redFlags", "Signes d'alerte", "Amaigrissement", "Rectorragies", "Méléna",
                             "Hématémèse", "Dysphagie", "Ictère", "Fièvre", "Vomissements persistants", "Masse abdominale",
-                            "Symptômes nocturnes", "Anémie")),
+                            "Symptômes nocturnes", "Anémie"),
                     area("exam", "Examen clinique", "Poids, IMC, palpation, toucher rectal…"))),
             new Section("Antécédents et traitements", List.of(
                     area("history", "Antécédents médicaux et chirurgicaux", ""),
@@ -49,10 +52,14 @@ final class CaseForm {
             .collect(Collectors.toMap(Field::key, f -> f));
 
     private static Field text(String key, String label, String hint) {
-        return new Field(key, label, "text", hint, List.of());
+        return new Field(key, label, "text", hint, List.of(), false);
     }
 
     private static Field area(String key, String label, String hint) {
-        return new Field(key, label, "textarea", hint, List.of());
+        return new Field(key, label, "textarea", hint, List.of(), false);
+    }
+
+    private static Field checks(String key, String label, String... options) {
+        return new Field(key, label, "checks", "", List.of(options), false);
     }
 }

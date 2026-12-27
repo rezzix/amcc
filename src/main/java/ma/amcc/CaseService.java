@@ -25,7 +25,7 @@ class CaseService {
                  @NotNull @Pattern(regexp = "LOW|NORMAL|HIGH") String priority,
                  @Min(0) @Max(120) Integer ageYears,
                  @Pattern(regexp = "F|M|N") String sex,
-                 @NotNull @Size(max = 2000) String reason,
+                 @Size(max = 2000) String reason, // only on cases created before the form was rearranged
                  @NotNull @Size(max = 4000) String question,
                  @NotNull Map<String, String> clinical) {}
 
@@ -86,7 +86,8 @@ class CaseService {
 
     List<Item> list(User user) {
         return db.sql("""
-                select c.id, u.display_name as owner_name, c.code, c.status, c.priority, c.age_years, c.sex, c.reason,
+                select c.id, u.display_name as owner_name, c.code, c.status, c.priority, c.age_years, c.sex,
+                  substr(coalesce(nullif(c.reason, ''), json_extract(c.clinical, '$.symptoms'), ''), 1, 300) as reason,
                   case when :admin then c.admin_unread else c.owner_unread end as unread, c.created_at, c.submitted_at
                 from cases c join users u on u.id = c.owner_id
                 where (:admin and c.status <> 'DRAFT') or (not :admin and c.owner_id = :uid)
@@ -195,7 +196,7 @@ class CaseService {
         out.put("priority", in.priority());
         out.put("age", in.ageYears());
         out.put("sex", in.sex());
-        out.put("reason", in.reason().strip());
+        out.put("reason", in.reason() == null ? "" : in.reason().strip());
         out.put("question", in.question().strip());
         out.put("clinical", json.writeValueAsString(clean));
         return out;
@@ -208,9 +209,11 @@ class CaseService {
         requireOwner(user, c, "DRAFT", "MORE_INFO");
         // A case sent back for details already holds its place in the queue.
         if (c.status().equals("DRAFT")) requireRoom(user);
-        if (c.ageYears() == null || c.sex() == null || c.reason().isBlank() || c.question().isBlank())
-            throw ApiException.bad("Renseignez l'âge, le sexe, le motif et votre question avant d'envoyer.");
-        var suspects = Identifiers.find(String.join("\n", c.reason(), c.question(), String.join("\n", clinical(c).values())));
+        var clinical = clinical(c);
+        if (c.ageYears() == null || c.sex() == null || c.question().isBlank()
+                || CaseForm.FIELDS.values().stream().anyMatch(f -> f.required() && !clinical.containsKey(f.key())))
+            throw ApiException.bad("Renseignez l'âge, le sexe, les symptômes et votre question avant d'envoyer.");
+        var suspects = Identifiers.find(String.join("\n", c.reason(), c.question(), String.join("\n", clinical.values())));
         if (!suspects.isEmpty() && !confirmed) return suspects;
         move(id, "SUBMITTED", "submitted_at=datetime('now'), admin_unread=true", "DRAFT", "MORE_INFO");
         audit.log(user.id(), "CASE_SUBMITTED", id, c.code());

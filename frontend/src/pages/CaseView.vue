@@ -92,7 +92,7 @@ const sections = computed(() => form.value?.sections.map((s) => ({
         <RouterLink v-if="!admin && c.status === 'MORE_INFO'" :to="`/dossiers/${c.id}/modifier`" class="button">{{ $t('view.complete') }}</RouterLink>
 
         <section class="card">
-          <h2>{{ $t('view.reason') }}</h2><p class="pre">{{ c.reason }}</p>
+          <template v-if="c.reason"><h2>{{ $t('view.reason') }}</h2><p class="pre">{{ c.reason }}</p></template>
           <h2>{{ $t(admin ? 'view.question' : 'view.yourQuestion') }}</h2><p class="pre">{{ c.question }}</p>
         </section>
         <section v-for="s in sections" :key="s.title" class="card">

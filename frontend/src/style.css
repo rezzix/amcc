@@ -13,6 +13,7 @@ a { color: var(--brand); }
 ul { margin: 0; padding-left: 1.2rem; }
 small, .small { font-size: .85rem; }
 .muted { color: var(--muted); }
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 :focus-visible { outline: 3px solid #e0a030; outline-offset: 2px; }
 

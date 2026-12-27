@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
-import { api, type Case, type CaseFile, type Form, type Priority } from '../api'
+import { api, type Case, type CaseFile, type Field, type Form, type Priority } from '../api'
+import CaseFields from '../CaseFields.vue'
 import ConfirmButton from '../ConfirmButton.vue'
 import { useAction } from '../useAction'
 
@@ -20,9 +21,11 @@ const suspects = ref<string[]>([])
 const uploading = ref(false)
 const saved = ref(false)
 const dirty = ref(false)
+const step = ref<1 | 2 | 3>(1)
+const openCard = ref(-1)
 const data = reactive({
   code: '', priority: 'NORMAL' as Priority, ageYears: null as number | string | null, sex: null as string | null,
-  reason: '', question: '', clinical: {} as Record<string, string>,
+  question: '', clinical: {} as Record<string, string>,
 })
 
 const load = () => run(async () => {
@@ -31,7 +34,9 @@ const load = () => run(async () => {
   data.code = f.code
   if (c) {
     const { code, priority, ageYears, sex, reason, question, clinical } = c
-    Object.assign(data, { code, priority, ageYears, sex, reason, question, clinical: { ...clinical } })
+    Object.assign(data, { code, priority, ageYears, sex, question, clinical: { ...clinical } })
+    // Cases started with the older form: their reason moves to the symptoms.
+    if (reason) data.clinical.symptoms = [reason, clinical.symptoms].filter(Boolean).join('\n')
     status.value = c.status
     files.value = c.files
     lastMessage.value = c.messages.filter((m) => !m.mine).at(-1)?.body ?? ''
@@ -41,10 +46,24 @@ const load = () => run(async () => {
 })
 load()
 
-const checks = (key: string) => (data.clinical[key] ? data.clinical[key].split('; ') : [])
-function toggle(key: string, option: string) {
-  const list = checks(key)
-  data.clinical[key] = (list.includes(option) ? list.filter((o) => o !== option) : [...list, option]).join('; ')
+async function go(to: 1 | 2 | 3, card = -1) {
+  suspects.value = []
+  saved.value = false
+  openCard.value = card
+  step.value = to
+  await nextTick()
+  scrollTo(0, 0)
+}
+/** Saves at each step, so a code already used is reported while its field is on screen. */
+const next = () => run(async () => { await store(); await go(step.value === 1 ? 2 : 3) })
+const filled = (fields: Field[]) => fields.filter((f) => data.clinical[f.key]).length
+
+/** Goes to the screen, and the card, that holds the first suspected detail. */
+function fix() {
+  const found = (text?: string) => suspects.value.some((s) => text?.includes(s))
+  const card = form.value!.sections.findIndex((s) => s.fields.some((f) => found(data.clinical[f.key])))
+  if (card < 0 || found(data.question)) suspects.value = []
+  else go(card === 0 ? 1 : 2, card)
 }
 
 async function store() {
@@ -120,12 +139,13 @@ onBeforeRouteLeave((to) => !dirty.value || to.path === '/connexion' || confirm(t
   <h1>{{ id ? $t('edit.editTitle', { code: data.code }) : $t('edit.newTitle') }}</h1>
   <p v-if="!form && !error" class="muted">{{ $t('app.loading') }}</p>
   <p v-if="!form && error" class="alert" role="alert">{{ error }} <button class="link" @click="load">{{ $t('app.retry') }}</button></p>
-  <form v-if="form" class="stack" @submit.prevent="submit(false)">
-    <div class="notice urgent"><strong>{{ $t('edit.emergency') }}</strong><br />{{ form.responseTime }}</div>
-    <div v-if="status === 'DRAFT' && form.full" class="notice urgent">{{ form.full }}</div>
+  <form v-if="form" class="stack" @submit.prevent="step < 3 ? next() : submit(false)">
+    <p class="muted" role="status">{{ $t('edit.step', { n: step }) }}</p>
+    <div v-if="step === 1" class="notice urgent"><strong>{{ $t('edit.emergency') }}</strong><br />{{ form.responseTime }}</div>
+    <div v-if="step !== 2 && status === 'DRAFT' && form.full" class="notice urgent">{{ form.full }}</div>
     <div v-if="status === 'MORE_INFO'" class="notice">{{ $t('edit.infoRequested') }}<blockquote v-if="lastMessage">{{ lastMessage }}</blockquote></div>
 
-    <section class="card">
+    <section v-if="step === 1" class="card">
       <h2>{{ $t('edit.basics') }}</h2>
       <div class="grid">
         <label>{{ $t('edit.code') }}
@@ -141,27 +161,20 @@ onBeforeRouteLeave((to) => !dirty.value || to.path === '/connexion' || confirm(t
         </label>
       </div>
       <p id="code-help" class="muted">{{ $t('edit.codeHelp') }}</p>
-      <label>{{ $t('edit.reason') }}<textarea v-model="data.reason" rows="2" maxlength="2000" required /></label>
-      <label>{{ $t('edit.question') }}<textarea v-model="data.question" rows="3" maxlength="4000" required /></label>
       <p class="muted">{{ $t('edit.anonymity') }}</p>
+      <CaseFields :fields="form.sections[0].fields" :clinical="data.clinical" />
     </section>
 
-    <details v-for="(s, i) in form.sections" :key="s.title" class="card" :open="i === 0 || s.fields.some((f) => data.clinical[f.key])">
-      <summary><h2>{{ s.title }}</h2></summary>
-      <template v-for="f in s.fields" :key="f.key">
-        <fieldset v-if="f.type === 'checks'">
-          <legend>{{ f.label }}</legend>
-          <label v-for="o in f.options" :key="o" class="check"><input type="checkbox" :checked="checks(f.key).includes(o)" @change="toggle(f.key, o)" />{{ o }}</label>
-        </fieldset>
-        <label v-else>{{ f.label }}
-          <textarea v-if="f.type === 'textarea'" v-model="data.clinical[f.key]" rows="2" maxlength="5000" :placeholder="f.hint" />
-          <input v-else v-model="data.clinical[f.key]" maxlength="5000" :placeholder="f.hint" />
-        </label>
-      </template>
-    </details>
-
-    <section class="card">
-      <h2>{{ $t('edit.files') }}</h2>
+    <template v-if="step === 2">
+    <div><h2>{{ $t('edit.restTitle') }}</h2><p class="muted">{{ $t('edit.restHelp') }}</p></div>
+    <template v-for="(s, i) in form.sections" :key="s.title">
+      <details v-if="i > 0" class="card" :open="i === openCard">
+        <summary><h2>{{ s.title }}</h2> <small v-if="filled(s.fields)" class="muted">{{ $t('edit.filled', { n: filled(s.fields) }) }}</small></summary>
+        <CaseFields :fields="s.fields" :clinical="data.clinical" />
+      </details>
+    </template>
+    <details class="card">
+      <summary><h2>{{ $t('edit.files') }}</h2> <small v-if="files.length" class="muted">{{ files.length }}</small></summary>
       <p class="muted">{{ $t('edit.filesHelp') }}</p>
       <ul v-if="files.length" class="files">
         <li v-for="(f, i) in files" :key="f.id">
@@ -177,6 +190,14 @@ onBeforeRouteLeave((to) => !dirty.value || to.path === '/connexion' || confirm(t
         {{ $t(uploading ? 'edit.uploading' : 'edit.addFile') }}
         <input type="file" multiple accept="image/jpeg,image/png,application/pdf" :disabled="!anonymous || busy" @change="upload" />
       </label>
+    </details>
+    </template>
+
+    <section v-if="step === 3" class="card">
+      <h2>{{ $t('edit.askTitle') }}</h2>
+      <p>{{ $t('edit.askHelp') }}</p>
+      <label>{{ $t('edit.question') }}<textarea v-model="data.question" rows="5" maxlength="4000" required /></label>
+      <p class="muted">{{ $t('edit.anonymity') }}</p>
     </section>
 
     <div v-if="suspects.length" class="alert" role="alert">
@@ -184,13 +205,14 @@ onBeforeRouteLeave((to) => !dirty.value || to.path === '/connexion' || confirm(t
       <ul><li v-for="s in suspects" :key="s">{{ s }}</li></ul>
       <p>{{ $t('edit.suspectsHelp') }}</p>
       <div class="row">
-        <button type="button" @click="suspects = []">{{ $t('edit.fix') }}</button>
+        <button type="button" @click="fix">{{ $t('edit.fix') }}</button>
         <button type="button" class="quiet" :disabled="busy" @click="submit(true)">{{ $t('edit.sendAnyway') }}</button>
       </div>
     </div>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <div v-if="!suspects.length" class="row actions">
-      <button :disabled="busy">{{ $t('edit.submit') }}</button>
+      <button :disabled="busy">{{ $t(step < 3 ? 'edit.next' : 'edit.submit') }}</button>
+      <button v-if="step > 1" type="button" class="quiet" :disabled="busy" @click="go(step === 3 ? 2 : 1)">{{ $t('edit.previous') }}</button>
       <button type="button" class="quiet" :disabled="busy" @click="save">{{ $t('edit.save') }}</button>
       <span v-if="saved" class="muted" role="status">✓ {{ $t('edit.saved') }}</span>
       <ConfirmButton v-if="id && status === 'DRAFT'" :label="$t('edit.delete')" :confirm="$t('edit.confirmDelete')" :disabled="busy" @confirmed="removeCase" />

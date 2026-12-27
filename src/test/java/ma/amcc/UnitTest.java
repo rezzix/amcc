@@ -57,6 +57,7 @@ class UnitTest {
     void findsIdentifiersButNotClinicalValues() {
         assertEquals(5, Identifiers.find("Mme Alaoui, née le 12/03/1980, tel 06 12 34 56 78, CIN AB123456, a@b.ma").size());
         assertEquals(List.of(), Identifiers.find("Hb 9,8 g/dL, ALAT 120 UI/L, plaquettes 150000, coloscopie le 12/03/2026, vitamine B12 basse"));
+        assertEquals(List.of("Mme Exemple"), Identifiers.find("IPP, Mme Exemple\nHb 10"), "a name stops at the end of its line");
         assertFalse(Identifiers.redact("Contact : a@b.ma").contains("a@b.ma"));
     }
 

@@ -439,6 +439,25 @@ class FlowTest {
         verify(mail, never()).send(any(), contains("résumé"), any());
     }
 
+    @Test
+    void symptomsAreRequiredAndOlderCasesStillWork() throws Exception {
+        String id = create(alice, "AAAA", "");
+        assertEquals(400, submit(alice, id));
+        call(alice, "PUT", "/api/cases/" + id, input("AAAA", "Pyrosis"));
+        assertEquals(200, submit(alice, id));
+        awaitAi(id, "DONE");
+        assertFalse(aiRequest.contains("Motif :"));
+        assertEquals("Pyrosis", call(admin, "GET", "/api/cases", null).json.path(0).path("reason").asString());
+
+        // Sent with the older form: a reason, and free text for "transit".
+        db.sql("update cases set reason='Ancien motif', clinical='{\"transit\":\"5 selles par jour\"}' where id=?").param(id).update();
+        assertEquals("Ancien motif", call(admin, "GET", "/api/cases", null).json.path(0).path("reason").asString());
+        assertEquals("5 selles par jour", call(admin, "GET", "/api/cases/" + id, null).json.path("clinical").path("transit").asString());
+        call(admin, "POST", "/api/admin/cases/" + id + "/ai", null);
+        awaitAi(id, "DONE");
+        assertTrue(aiRequest.contains("Ancien motif") && aiRequest.contains("5 selles par jour"));
+    }
+
     // --- helpers ---
 
     /** Registers a device whose push service is the local test server. */
@@ -462,14 +481,14 @@ class FlowTest {
         return db.sql("select count(*) from cases").query(Integer.class).single();
     }
 
-    String input(String code, String reason) {
+    String input(String code, String symptoms) {
         return """
-                {"code":"%s","priority":"HIGH","ageYears":42,"sex":"F","reason":"%s","question":"Conduite à tenir ?",
-                 "clinical":{"redFlags":"Rectorragies"}}""".formatted(code, reason);
+                {"code":"%s","priority":"HIGH","ageYears":42,"sex":"F","question":"Conduite à tenir ?",
+                 "clinical":{"symptoms":"%s","redFlags":"Rectorragies"}}""".formatted(code, symptoms);
     }
 
-    String create(MockHttpSession s, String code, String reason) throws Exception {
-        var r = call(s, "POST", "/api/cases", input(code, reason));
+    String create(MockHttpSession s, String code, String symptoms) throws Exception {
+        var r = call(s, "POST", "/api/cases", input(code, symptoms));
         assertEquals(200, r.status, r.body);
         return r.json.path("id").asString();
     }

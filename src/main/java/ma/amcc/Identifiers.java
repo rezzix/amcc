@@ -14,7 +14,7 @@ final class Identifiers {
             Pattern.compile("(?<!\\d)(?:\\+212|00212|0)[ .-]?[5-8](?:[ .-]?\\d){8}(?!\\d)"),
             Pattern.compile("\\b[A-Z]{1,2}\\d{5,6}\\b"),
             Pattern.compile("(?iu)\\bn[ée]+(?:\\(e\\))?\\s+le\\s+\\d{1,2}[ /.-][\\p{L}\\d]+[ /.-]\\d{2,4}"),
-            Pattern.compile("\\b(?:M\\.|Mr|Mme|Mlle|Monsieur|Madame)\\s+\\p{Lu}[\\p{L}'-]+(?:\\s+\\p{Lu}[\\p{L}'-]+)?"));
+            Pattern.compile("\\b(?:M\\.|Mr|Mme|Mlle|Monsieur|Madame)\\h+\\p{Lu}[\\p{L}'-]+(?:\\h+\\p{Lu}[\\p{L}'-]+)?"));
 
     private Identifiers() {}
 

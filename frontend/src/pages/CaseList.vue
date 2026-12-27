@@ -41,7 +41,7 @@ const target = (i: Item) => (i.status === 'DRAFT' ? `/dossiers/${i.id}/modifier`
         <RouterLink :to="target(i)" class="card item">
           <span class="code">{{ i.code }}</span>
           <span class="grow">
-            <strong>{{ i.reason || '—' }}</strong>
+            <strong class="clamp">{{ i.reason || '—' }}</strong>
             <small class="muted">
               <template v-if="admin">{{ i.ownerName }} · </template>
               <template v-if="i.ageYears !== null">{{ $t('list.years', { n: i.ageYears }) }} · </template>

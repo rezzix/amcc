@@ -128,7 +128,7 @@ class AiService {
         var sb = new StringBuilder();
         String sex = switch (String.valueOf(c.get("sex"))) { case "F" -> "féminin"; case "M" -> "masculin"; default -> "non précisé"; };
         sb.append("Âge : ").append(c.get("age_years")).append(" ans\nSexe : ").append(sex)
-                .append("\nMotif : ").append(c.get("reason")).append("\nQuestion du confrère : ").append(c.get("question")).append('\n');
+                .append(String.valueOf(c.get("reason")).isBlank() ? "" : "\nMotif : " + c.get("reason")).append("\nQuestion du confrère : ").append(c.get("question")).append('\n');
         var clinical = cases.parse((String) c.get("clinical"));
         for (var section : CaseForm.SECTIONS) {
             sb.append("\n# ").append(section.title()).append('\n');
