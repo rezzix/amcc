@@ -19,7 +19,9 @@ class AdminController {
     record Invitation(@NotBlank @Email String email, @NotBlank @Size(max = 100) String displayName) {}
     record Member(UUID id, String email, String displayName, String status, OffsetDateTime createdAt, long caseCount) {}
     record Active(boolean active) {}
-    record Settings(@NotBlank @Size(max = 300) String responseTime, @Min(0) @Max(36500) int retentionDays) {}
+    record Settings(@NotBlank @Size(max = 300) String responseTime, @Min(0) @Max(36500) int retentionDays,
+                    @Size(max = 2_000) String aiModel, @Size(max = 8_000) String aiPrompt) {}
+    record SettingsOut(String responseTime, int retentionDays, String aiModel, String aiPrompt, String defaultAiModel, String defaultAiPrompt) {}
     record LogEntry(OffsetDateTime at, String who, String action, String detail) {}
 
     private final JdbcClient db;
@@ -57,14 +59,23 @@ class AdminController {
     }
 
     @GetMapping("/settings")
-    Settings settings() {
-        return db.sql("select response_time, retention_days from settings").query(Settings.class).single();
+    SettingsOut settings() {
+        var ai = db.sql("select ai_model, ai_prompt from settings").query().singleRow();
+        return new SettingsOut(
+                db.sql("select response_time from settings").query(String.class).single(),
+                db.sql("select retention_days from settings").query(Integer.class).single(),
+                String.valueOf(ai.getOrDefault("ai_model", "")),
+                String.valueOf(ai.getOrDefault("ai_prompt", "")),
+                AiService.DEFAULT_MODEL, AiService.DEFAULT_PROMPT);
     }
 
     @PutMapping("/settings")
     void saveSettings(@AuthenticationPrincipal User admin, @Valid @RequestBody Settings s) {
-        db.sql("update settings set response_time=?, retention_days=?").params(s.responseTime(), s.retentionDays()).update();
-        audit.log(admin.id(), "SETTINGS_CHANGED", null, "retention=" + s.retentionDays());
+        db.sql("update settings set response_time=?, retention_days=?, ai_model=coalesce(?, ''), ai_prompt=coalesce(?, '')")
+                .params(s.responseTime(), s.retentionDays(), s.aiModel() == null ? null : s.aiModel().strip(), s.aiPrompt() == null ? null : s.aiPrompt().strip())
+                .update();
+        audit.log(admin.id(), "SETTINGS_CHANGED", null, "retention=" + s.retentionDays()
+                + (s.aiModel() == null || s.aiModel().isBlank() ? "" : ", ai_model=" + s.aiModel().strip()));
     }
 
     @GetMapping("/log")

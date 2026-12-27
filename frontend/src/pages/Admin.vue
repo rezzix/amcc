@@ -11,7 +11,8 @@ const { busy, error, run } = useAction()
 const tab = ref<Tab>('users')
 const members = ref<Member[] | null>(null)
 const entries = ref<Entry[] | null>(null)
-const settings = ref<{ responseTime: string; retentionDays: number } | null>(null)
+interface Settings { responseTime: string; retentionDays: number; aiModel: string; aiPrompt: string; defaultAiModel: string; defaultAiPrompt: string }
+const settings = ref<Settings | null>(null)
 const name = ref('')
 const email = ref('')
 const sentTo = ref('')
@@ -71,6 +72,11 @@ const saveSettings = async () => { saved.value = await run(() => api('PUT', '/ad
     <label>{{ $t('admin.responseTime') }}<input v-model="settings.responseTime" maxlength="300" required /></label>
     <label>{{ $t('admin.retention') }}<input v-model.number="settings.retentionDays" type="number" min="0" max="36500" step="1" required /></label>
     <p class="muted">{{ $t('admin.retentionHelp') }}</p>
+    <h2>{{ $t('admin.aiTitle') }}</h2>
+    <label>{{ $t('admin.aiModel') }}<input v-model="settings.aiModel" :placeholder="settings.defaultAiModel" maxlength="100" /></label>
+    <p class="muted">{{ $t('admin.aiModelHelp', { model: settings.defaultAiModel }) }}</p>
+    <label>{{ $t('admin.aiPrompt') }}<textarea v-model="settings.aiPrompt" :placeholder="settings.defaultAiPrompt" rows="14" maxlength="8000"></textarea></label>
+    <p class="muted">{{ $t('admin.aiPromptHelp') }}</p>
     <p v-if="saved" class="notice" role="status">{{ $t('admin.saved') }}</p>
     <button :disabled="busy">{{ $t('admin.save') }}</button>
   </form>
