@@ -30,13 +30,14 @@ No `sudo` needed: AMCC runs as a systemd service of your own account. The script
 
 By default a colleague can have 3 cases pending and the queue holds 20 in total; both are editable in Administration > Réglages. A case is pending until the advice is given, including while details are requested. Also fixed in `CaseService.java`: 10 drafts per colleague and 5 messages in a row without a reply. The specialist gets one notification per case until it is opened, not one per message.
 
-## Patients
+## Registers
 
-The specialist's own patients, sorted into disease registers, are separate from colleagues' cases: colleagues cannot see them and they are never sent to the AI. A new patient is added to a chosen register, and the next free number is proposed (highest + 1). Prefixes: `c` Crohn, `r` RCH, `ci` indeterminate colitis, `mc` coeliac disease, `pv` Plummer-Vinson, `mo` megaesophagus, `s` stenosis, `ei` interventional endoscopy, `d` other.
+The specialist's own cases, sorted into disease registers, are separate from colleagues' cases: colleagues cannot see them and they are never sent to the AI.
 
-Import the Crohn and RCH `.xlsx` registers in Patients > Importer; a preview is shown first. Codes get a prefix (`c4`, `r20`). Rows with the same code are merged: the first row wins and different values are kept in a note. Patients already present are never changed, so an import can be repeated. The columns are defined in `PatientForm.java`.
-
-A single merged file also works: `Code` in column A (`c4`, `r20`), then any of the field labels of `PatientForm.java` as titles, plus `Sexe`, `Année de naissance`, `À vérifier` and `Remarques`.
+- A patient has an internal code (`P12`), a sex and a year of birth, and one case per register (`c4`, `mc7`). The patient is created with the first case and deleted with the last one. Two cases entered separately can be joined from either of them.
+- Each register has a prefix and its own fields. A field can be shared by several registers. Both are edited in Administration > Gérer les registres; `V7__registers.sql` only holds the starting point.
+- The number proposed for a new case is the highest of the register plus one.
+- Import an Excel register (`.xlsx`) in Registres > Importer; a preview is shown first. Columns are recognised by title. **Columns that are not a field, such as names, are never stored**; the preview lists them. Rows with the same code are merged: the first row wins and different values are kept in a note. Without a code column, cases are numbered in the order of the file. Cases already present are never changed, so an import can be repeated.
 
 Never commit the registers: Excel and CSV files are ignored by git.
 

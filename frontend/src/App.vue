@@ -20,7 +20,7 @@ const logout = () => run(async () => {
     <RouterLink to="/dossiers" class="brand">AMCC</RouterLink>
     <nav v-if="session.user">
       <RouterLink to="/dossiers">{{ $t('app.cases') }}</RouterLink>
-      <RouterLink v-if="session.user.role === 'ADMIN'" to="/patients">{{ $t('patients.title') }}</RouterLink>
+      <RouterLink v-if="session.user.role === 'ADMIN'" to="/registres">{{ $t('records.title') }}</RouterLink>
       <RouterLink v-if="session.user.role === 'ADMIN'" to="/admin">{{ $t('app.admin') }}</RouterLink>
       <RouterLink to="/notifications">{{ $t('push.title') }}</RouterLink>
       <button class="link" @click="logout">{{ $t('app.logout') }}</button>

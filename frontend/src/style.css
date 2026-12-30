@@ -73,7 +73,7 @@ button:disabled, .off { opacity: .5; cursor: not-allowed; }
 blockquote { margin: .5rem 0 0; font-weight: 600; white-space: pre-wrap; }
 
 .chips { display: flex; gap: .5rem; flex-wrap: wrap; }
-.chip { background: #fff; color: var(--ink); border-color: var(--line); border-radius: 99px; font-weight: 500; padding: .3rem .95rem; }
+.chip { background: #fff; color: var(--ink); border-color: var(--line); border-radius: 99px; font-weight: 500; padding: .3rem .95rem; gap: .4rem; }
 .chip:hover { background: var(--soft); }
 .chip[aria-pressed='true'] { background: var(--brand); color: #fff; border-color: var(--brand); }
 .badges { display: flex; gap: .4rem; flex-wrap: wrap; }
@@ -109,3 +109,11 @@ code { overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; font-size: .9rem; }
 td { padding: .45rem .9rem .45rem 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.nowrap { flex-wrap: nowrap; }
+.nowrap > input { min-width: 0; }
+.heading { font-weight: 600; font-size: 1.05rem; }
+.small-button { padding: .3rem .8rem; flex: none; }
+.tight { gap: .3rem; }
+.link.name { flex: 1; min-width: 0; justify-content: start; text-align: left; overflow-wrap: anywhere; }
+.field { padding: .5rem 0 1rem .75rem; border-left: 3px solid var(--line); }
+.start { justify-self: start; }

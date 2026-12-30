@@ -44,6 +44,7 @@ const saveSettings = async () => { saved.value = await run(() => api('PUT', '/ad
   <h1>{{ $t('admin.title') }}</h1>
   <div class="chips">
     <button v-for="k in (['users', 'settings', 'log'] as Tab[])" :key="k" type="button" class="chip" :aria-pressed="tab === k" :disabled="busy" @click="open(k)">{{ $t('admin.' + k) }}</button>
+    <RouterLink to="/registres/gerer" class="button chip">{{ $t('registers.manage') }}</RouterLink>
   </div>
   <p v-if="error" class="alert" role="alert">{{ error }}</p>
 
