@@ -7,3 +7,9 @@ frontend/dist/
 *.db
 *.db-wal
 *.db-shm
+# Patient registers: never commit
+*.xlsx
+*.xls
+*.csv
+.~lock.*
+~$*

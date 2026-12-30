@@ -104,7 +104,7 @@ class FlowTest {
 
     @BeforeEach
     void accounts() throws Exception {
-        for (String table : new String[] {"audit_log", "cases", "users"}) db.sql("delete from " + table).update(); // the rest cascades
+        for (String table : new String[] {"audit_log", "patients", "cases", "users"}) db.sql("delete from " + table).update(); // the rest cascades
         db.sql("update settings set retention_days=0, ai_model='', ai_prompt='', max_pending_per_colleague=3, max_pending_total=20, digest_frequency='DAILY', digest_day=6, digest_time='18:00', digest_last_sent=datetime('now')").update();
         pushed.clear();
         pushStatus = 201;
@@ -456,6 +456,121 @@ class FlowTest {
         call(admin, "POST", "/api/admin/cases/" + id + "/ai", null);
         awaitAi(id, "DONE");
         assertTrue(aiRequest.contains("Ancien motif") && aiRequest.contains("5 selles par jour"));
+    }
+
+    /** Builds a register with the real column titles. Cells: column number, then value. */
+    byte[] register(String disease, Object[]... rows) throws Exception {
+        var out = new ByteArrayOutputStream();
+        try (var book = new org.dhatim.fastexcel.Workbook(out, "test", "1.0")) {
+            var sheet = book.newWorksheet("Sheet1");
+            var titles = PatientForm.HEADERS.get(disease);
+            for (int i = 0; i < titles.size(); i++) sheet.value(0, i, titles.get(i).toUpperCase());
+            for (int r = 0; r < rows.length; r++) for (int i = 0; i < rows[r].length; i += 2) {
+                int col = (Integer) rows[r][i];
+                switch (rows[r][i + 1]) {
+                    case java.time.LocalDate d -> { sheet.value(r + 1, col, d); sheet.style(r + 1, col).format("dd/mm/yyyy").set(); }
+                    case Number n -> sheet.value(r + 1, col, n);
+                    case Object o -> sheet.value(r + 1, col, o.toString());
+                }
+            }
+        }
+        return out.toByteArray();
+    }
+
+    Result importFile(MockHttpSession s, byte[] file, boolean confirmed) throws Exception {
+        return perform(multipart("/api/admin/patients/import").file(new MockMultipartFile("file", "x.xlsx", null, file))
+                .param("confirmed", "" + confirmed).session(s).with(csrf()));
+    }
+
+    JsonNode patient(String code) throws Exception {
+        var found = call(admin, "GET", "/api/admin/patients?q=" + code, null).json.path("items").path(0);
+        assertEquals(code, found.path("code").asString());
+        return call(admin, "GET", "/api/admin/patients/" + found.path("id").asString(), null).json;
+    }
+
+    @Test
+    void registersAreImportedWithPrefixes() throws Exception {
+        byte[] crohn = register("CROHN",
+                new Object[] {0, 4, 1, "Homme ", 3, 1981, 16, "iléo-colique", 19, 11.5, 20, "non mentioné", 35, java.time.LocalDate.of(2012, 3, 5)},
+                new Object[] {0, 5}, new Object[] {0, 6, 1, "pas de fiche"},
+                new Object[] {0, "378 bis", 1, "f", 3, 19888}, new Object[] {0, "1250,ancienne CI 50 ", 1, "H"},
+                new Object[] {0, 1214, 1, "F"}, new Object[] {0, "£%%", 1, "F", 3, "28ans"});
+        assertEquals(403, importFile(alice, crohn, true).status);
+        var preview = importFile(admin, crohn, false).json;
+        assertEquals("CROHN", preview.path("disease").asString());
+        assertEquals(5, preview.path("added").asInt());
+        assertEquals(2, preview.path("skipped").size());
+        assertEquals(0, call(admin, "GET", "/api/admin/patients", null).json.path("total").asInt(), "a preview saves nothing");
+        assertEquals(5, importFile(admin, crohn, true).json.path("added").asInt());
+
+        byte[] rch = register("RCH",
+                new Object[] {0, 4, 2, "H", 5, 1963, 24, "5asa", 17, "ND"}, new Object[] {0, 402, 2, "F"}, new Object[] {3, "rabat", 5, "20/01/1994"},
+                new Object[] {0, 404, 2, "F"}, new Object[] {0, 4, 2, "F", 5, 1962, 24, "5ASA", 17, 250, 3, "salé"});
+        assertEquals(1, importFile(admin, rch, true).json.path("merged").asInt());
+
+        var c4 = patient("c4");
+        assertEquals("M", c4.path("sex").asString());
+        assertEquals("11.5", c4.path("data").path("hb").asString());
+        assertEquals("05/03/2012", c4.path("data").path("surgeryYear").asString());
+        assertTrue(c4.path("data").path("ferritin").isMissingNode() && !c4.path("toCheck").asBoolean());
+        assertTrue(patient("c378bis").path("importNote").asString().contains("19888"));
+        assertTrue(patient("c1250").path("importNote").asString().contains("CI 50"));
+        assertTrue(patient("c1215").path("toCheck").asBoolean());
+        assertEquals(1994, patient("r403").path("birthYear").asInt(), "only the year of a full date is kept");
+
+        var r4 = patient("r4"); // the first row wins, gaps are filled, differences are noted
+        assertEquals("M", r4.path("sex").asString());
+        assertEquals(1963, r4.path("birthYear").asInt());
+        assertEquals("250", r4.path("data").path("calprotectin").asString());
+        assertTrue(r4.path("importNote").asString().contains("1962") && !r4.path("importNote").asString().contains("5ASA"));
+
+        var again = importFile(admin, rch, true).json;
+        assertEquals(0, again.path("added").asInt());
+        assertEquals(4, again.path("existing").asInt());
+        assertEquals(400, importFile(admin, "not excel".getBytes(), false).status);
+        assertEquals(1, call(admin, "GET", "/api/admin/patients?disease=CROHN&q=ILEO", null).json.path("total").asInt(), "search ignores case and accents");
+    }
+
+    @Test
+    void mergedFileIsImported() throws Exception {
+        var out = new ByteArrayOutputStream();
+        Object[][] cells = {{"Code", "Maladie", "Sexe", "Année de naissance", "À vérifier", "Remarques", "Hb initiale"},
+                {"c4", "Crohn", "F", 1981, "", "", 11.5}, {"r20", "RCH", "M", 1990, "oui", "à revoir", null}, {"r20", "RCH", "M", 1991, "", "", null}, {"20", "RCH", "M", 1991, "", "", null}};
+        try (var book = new org.dhatim.fastexcel.Workbook(out, "test", "1.0")) {
+            var sheet = book.newWorksheet("Patients");
+            for (int r = 0; r < cells.length; r++) for (int c = 0; c < cells[r].length; c++) {
+                if (cells[r][c] instanceof Number n) sheet.value(r, c, n);
+                else if (cells[r][c] != null) sheet.value(r, c, cells[r][c].toString());
+            }
+        }
+        var report = importFile(admin, out.toByteArray(), true).json;
+        assertEquals(2, report.path("added").asInt());
+        assertEquals(2, report.path("skipped").size(), "repeated or missing prefix");
+        assertEquals("11.5", patient("c4").path("data").path("hb").asString());
+        assertFalse(patient("c4").path("toCheck").asBoolean());
+        assertTrue(patient("r20").path("toCheck").asBoolean());
+        assertEquals("à revoir", patient("r20").path("importNote").asString());
+    }
+
+    @Test
+    void patientsCanBeEditedAndFollowed() throws Exception {
+        String body = """
+                {"code":"%s","sex":"F","birthYear":1980,"data":{"maintenance":"%s"},"toCheck":false}""";
+        assertEquals(400, call(admin, "POST", "/api/admin/patients", body.formatted("x4", "a")).status);
+        String id = call(admin, "POST", "/api/admin/patients", body.formatted("r700", "Imurel")).json.path("id").asString();
+        assertEquals(409, call(admin, "POST", "/api/admin/patients", body.formatted("r700", "a")).status);
+        String url = "/api/admin/patients/" + id;
+        assertEquals(200, call(admin, "PUT", url, body.formatted("r700", "Infliximab")).status);
+        assertEquals(1, call(admin, "GET", "/api/admin/patients?q=inflix", null).json.path("total").asInt());
+        assertEquals(400, call(admin, "PUT", url, body.replace("maintenance", "unknown").formatted("r700", "a")).status);
+        assertEquals(200, call(admin, "POST", url + "/notes", "{\"day\":\"2026-12-01\",\"body\":\"Va bien\"}").status);
+        var seen = call(admin, "GET", url, null).json;
+        assertEquals("Va bien", seen.path("notes").path(0).path("body").asString());
+        assertEquals(403, call(alice, "GET", url, null).status);
+        assertEquals(403, call(alice, "GET", "/api/admin/patients", null).status);
+        assertEquals(200, call(admin, "DELETE", url + "/notes/" + seen.path("notes").path(0).path("id").asString(), null).status);
+        assertEquals(200, call(admin, "DELETE", url, null).status);
+        assertEquals(404, call(admin, "GET", url, null).status);
     }
 
     // --- helpers ---

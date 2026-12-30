@@ -42,6 +42,7 @@ form.stack { max-width: 800px; width: 100%; margin: 0 auto; }
 label { display: grid; gap: .3rem; font-weight: 600; }
 input, textarea, select { font: inherit; font-weight: 400; color: inherit; width: 100%; padding: .65rem .75rem; border: 1px solid #8ea3a0; border-radius: 8px; background: #fff; }
 textarea { resize: vertical; field-sizing: content; min-height: 4rem; }
+textarea.line { min-height: 2.75rem; }
 ::placeholder { color: #6d807e; }
 .code-input { text-transform: uppercase; letter-spacing: .25em; font-weight: 700; }
 .check { display: flex; align-items: center; gap: .6rem; font-weight: 400; min-height: 2.5rem; }
