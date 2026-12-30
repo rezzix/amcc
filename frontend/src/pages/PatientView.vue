@@ -6,8 +6,9 @@ import { api } from '../api'
 import ConfirmButton from '../ConfirmButton.vue'
 import { useAction } from '../useAction'
 
-interface Field { key: string; label: string; crohn: number; rch: number }
-interface Patient { id: string; code: string; disease: 'CROHN' | 'RCH'; sex: 'F' | 'M' | null; birthYear: number | null; data: Record<string, string>; toCheck: boolean; importNote: string; notes: { id: string; day: string; body: string }[] }
+interface Field { key: string; label: string; diseases: string[] }
+interface Register { disease: string; prefix: string; next: number }
+interface Patient { id: string; code: string; disease: string; sex: 'F' | 'M' | null; birthYear: number | null; data: Record<string, string>; toCheck: boolean; importNote: string; notes: { id: string; day: string; body: string }[] }
 
 const { t } = useI18n()
 const route = useRoute()
@@ -15,6 +16,8 @@ const router = useRouter()
 const { busy, error, run } = useAction()
 const isNew = route.path === '/patients/nouveau'
 const url = '/admin/patients' + (isNew ? '' : '/' + route.params.id)
+const registers = ref<Register[]>([])
+const register = ref<Register | null>(null)
 const sections = ref<{ title: string; fields: Field[] }[]>([])
 const p = ref<Patient | null>(null)
 const editing = ref(isNew)
@@ -27,15 +30,22 @@ const note = ref('')
 
 const refresh = async () => { p.value = await api<Patient>('GET', url) }
 const load = () => run(async () => {
-  if (!sections.value.length) sections.value = await api('GET', '/admin/patients/form')
+  if (!sections.value.length) ({ registers: registers.value, sections: sections.value } = await api<{ registers: Register[]; sections: { title: string; fields: Field[] }[] }>('GET', '/admin/patients/form'))
   if (!isNew) await refresh()
 })
 load()
 watch(form, () => { dirty.value = true }, { flush: 'sync' })
 
-const isCrohn = computed(() => (isNew ? form.code.startsWith('c') : p.value?.disease === 'CROHN'))
-const fields = (all: Field[]) => all.filter((f) => (isCrohn.value ? f.crohn : f.rch) >= 0)
-const shown = computed(() => sections.value.map((s) => ({ title: s.title, fields: fields(s.fields) })))
+const disease = computed(() => (isNew ? register.value?.disease : p.value?.disease) ?? '')
+/** The fields of the register, and any other one that already holds a value. */
+const shown = computed(() => sections.value.map((s) => ({ title: s.title, fields: s.fields.filter((f) => f.diseases.includes(disease.value) || p.value?.data[f.key]) })).filter((s) => s.fields.length))
+
+function choose(r: Register) {
+  const before = dirty.value
+  register.value = r
+  form.code = r.prefix + r.next
+  dirty.value = before
+}
 
 function edit() {
   const { code, sex, birthYear, data, toCheck } = p.value!
@@ -43,7 +53,9 @@ function edit() {
   dirty.value = false
   editing.value = true
 }
-const body = () => ({ ...form, birthYear: form.birthYear === '' ? null : form.birthYear })
+/** Text typed before switching to a register without that field is left out. */
+const visible = () => Object.fromEntries(shown.value.flatMap((s) => s.fields).map((f) => [f.key, form.data[f.key]]).filter(([, v]) => v))
+const body = () => ({ ...form, data: visible(), birthYear: form.birthYear === '' ? null : form.birthYear })
 const save = () => run(async () => {
   if (isNew) {
     const { id } = await api<{ id: string }>('POST', url, body())
@@ -85,24 +97,30 @@ onBeforeRouteLeave((to) => !unsaved() || to.path === '/connexion' || confirm(t('
   <p v-if="error" class="alert" role="alert">{{ error }} <button v-if="!p && !isNew" class="link" @click="load">{{ $t('app.retry') }}</button></p>
 
   <form v-if="editing && sections.length" class="stack" @submit.prevent="save">
+    <section v-if="isNew" class="card">
+      <h2 id="register">{{ $t('patients.chooseRegister') }}</h2>
+      <div class="chips" role="group" aria-labelledby="register">
+        <button v-for="r in registers" :key="r.disease" type="button" class="chip" :aria-pressed="register?.disease === r.disease" @click="choose(r)">{{ $t('disease.' + r.disease) }}</button>
+      </div>
+    </section>
+    <template v-if="!isNew || register">
     <section class="card">
       <h2>{{ $t('patients.identity') }}</h2>
       <div class="grid">
-        <label v-if="isNew">{{ $t('patients.code') }}<input v-model.trim="form.code" pattern="[cr][1-9][0-9]{0,4}(bis)?" maxlength="9" placeholder="c1300" autocapitalize="none" autocomplete="off" required aria-describedby="pcode" /></label>
+        <label v-if="isNew">{{ $t('patients.code') }}<input v-model.trim="form.code" :pattern="register!.prefix + '[1-9][0-9]{0,4}(bis)?'" :title="$t('patients.codeFormat', { prefix: register!.prefix })" maxlength="10" autocapitalize="none" autocomplete="off" required aria-describedby="pcode" /></label>
         <label>{{ $t('edit.sex') }}<select v-model="form.sex"><option :value="null">{{ $t('sex.N') }}</option><option value="F">{{ $t('sex.F') }}</option><option value="M">{{ $t('sex.M') }}</option></select></label>
         <label>{{ $t('patients.birthYear') }}<input v-model.number="form.birthYear" type="number" min="1900" :max="new Date().getFullYear()" step="1" inputmode="numeric" /></label>
       </div>
       <p v-if="isNew" id="pcode" class="muted">{{ $t('patients.codeHelp') }}</p>
       <label v-if="!isNew" class="check"><input v-model="form.toCheck" type="checkbox" />{{ $t('patients.toCheck') }}</label>
     </section>
-    <template v-if="!isNew || /^[cr]/.test(form.code)">
-      <section v-for="s in shown" :key="s.title" class="card">
-        <h2>{{ s.title }}</h2>
-        <label v-for="f in s.fields" :key="f.key">{{ f.label }}<textarea v-model="form.data[f.key]" class="line" rows="1" maxlength="5000" /></label>
-      </section>
+    <section v-for="s in shown" :key="s.title" class="card">
+      <h2>{{ s.title }}</h2>
+      <label v-for="f in s.fields" :key="f.key">{{ f.label }}<textarea v-model="form.data[f.key]" class="line" rows="1" maxlength="5000" /></label>
+    </section>
     </template>
     <div class="row actions">
-      <button :disabled="busy">{{ $t('edit.save') }}</button>
+      <button v-if="!isNew || register" :disabled="busy">{{ $t('edit.save') }}</button>
       <button type="button" class="quiet" :disabled="busy" @click="cancel">{{ $t('app.cancel') }}</button>
     </div>
   </form>

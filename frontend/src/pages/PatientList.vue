@@ -3,10 +3,11 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../api'
 import { useAction } from '../useAction'
 
-interface Row { id: string; code: string; disease: 'CROHN' | 'RCH'; sex: 'F' | 'M' | null; birthYear: number | null; diagnosisYear: string | null; location: string | null; toCheck: boolean }
+interface Row { id: string; code: string; disease: string; sex: 'F' | 'M' | null; birthYear: number | null; diagnosisYear: string | null; location: string | null; toCheck: boolean }
 
 /** Kept while visiting a record, so "back" returns to the same results. */
 const saved = JSON.parse(sessionStorage.getItem('patients') ?? '{}')
+const diseases = ['CROHN', 'RCH', 'CI', 'COELIAC', 'PLUMMER_VINSON', 'MEGAESOPHAGUS', 'STENOSIS', 'ENDOSCOPY', 'OTHER']
 const { busy, error, run } = useAction()
 const q = ref<string>(saved.q ?? '')
 const disease = ref<string>(saved.disease ?? '')
@@ -54,8 +55,11 @@ const age = (year: number) => new Date().getFullYear() - year
   <div v-if="items && empty" class="card empty"><p>{{ $t('patients.empty') }}</p><p class="muted">{{ $t('patients.emptyHelp') }}</p></div>
   <template v-else-if="items">
     <input v-model="q" type="search" :placeholder="$t('patients.search')" :aria-label="$t('patients.search')" />
-    <div class="chips">
-      <button v-for="d in ['', 'CROHN', 'RCH']" :key="d" type="button" class="chip" :aria-pressed="disease === d" @click="disease = d">{{ $t(d ? 'disease.' + d : 'list.all') }}</button>
+    <div class="row">
+      <select v-model="disease" class="grow" :aria-label="$t('patients.register')">
+        <option value="">{{ $t('patients.allRegisters') }}</option>
+        <option v-for="d in diseases" :key="d" :value="d">{{ $t('disease.' + d) }}</option>
+      </select>
       <button type="button" class="chip" :aria-pressed="check" @click="check = !check">{{ $t('patients.toCheck') }}</button>
     </div>
     <p class="muted" role="status">{{ $t('patients.count', total) }}</p>

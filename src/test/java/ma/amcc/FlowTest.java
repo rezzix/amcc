@@ -553,6 +553,24 @@ class FlowTest {
     }
 
     @Test
+    void newPatientsGetTheNextNumberOfTheirRegister() throws Exception {
+        String body = """
+                {"code":"%s","sex":"F","birthYear":1980,"data":{"diagnosis":"x"},"toCheck":false}""";
+        for (String code : new String[] {"c9", "c12bis", "ci50", "mc3", "s7", "d1"})
+            assertEquals(200, call(admin, "POST", "/api/admin/patients", body.formatted(code)).status, code);
+        assertEquals(400, call(admin, "POST", "/api/admin/patients", body.formatted("cr4")).status);
+        assertEquals("CI", patient("ci50").path("disease").asString());
+        var next = new java.util.HashMap<String, Integer>();
+        for (var r : call(admin, "GET", "/api/admin/patients/form", null).json.path("registers")) {
+            next.put(r.path("prefix").asString(), r.path("next").asInt());
+            String code = r.path("prefix").asString() + "900";
+            assertTrue(code.matches(PatientForm.CODE), code);
+            assertEquals(r.path("disease").asString(), PatientForm.disease(code));
+        }
+        assertEquals(java.util.Map.of("c", 13, "r", 1, "ci", 51, "mc", 4, "pv", 1, "mo", 1, "s", 8, "ei", 1, "d", 2), next);
+    }
+
+    @Test
     void patientsCanBeEditedAndFollowed() throws Exception {
         String body = """
                 {"code":"%s","sex":"F","birthYear":1980,"data":{"maintenance":"%s"},"toCheck":false}""";

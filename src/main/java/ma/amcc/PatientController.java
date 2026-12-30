@@ -14,6 +14,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,13 +29,19 @@ import tools.jackson.databind.json.JsonMapper;
 class PatientController {
     private static final int PAGE = 50;
 
+    /** "next" is the number proposed for a new patient: the highest of the register, plus one. */
+    record RegisterView(String disease, String prefix, int next) {}
+    record FieldView(String key, String label, List<String> diseases) {}
+    record SectionView(String title, List<FieldView> fields) {}
+    record Form(List<RegisterView> registers, List<SectionView> sections) {}
+    record Highest(String disease, int number) {}
     record Item(UUID id, String code, String disease, String sex, Integer birthYear, String diagnosisYear, String location, boolean toCheck) {}
     record Page(List<Item> items, int total) {}
     record Row(UUID id, String code, String disease, String sex, Integer birthYear, String data, boolean toCheck, String importNote) {}
     record Note(UUID id, String day, String body) {}
     record Detail(UUID id, String code, String disease, String sex, Integer birthYear, Map<String, String> data, boolean toCheck,
                   String importNote, List<Note> notes) {}
-    record Input(@NotNull @Pattern(regexp = "[cr][1-9]\\d{0,4}(bis)?") String code, @Pattern(regexp = "F|M") String sex,
+    record Input(@NotNull @Pattern(regexp = PatientForm.CODE) String code, @Pattern(regexp = "F|M") String sex,
                  @Min(1900) @Max(2200) Integer birthYear, @NotNull Map<String, String> data, boolean toCheck) {}
     record NewNote(@NotNull LocalDate day, @NotBlank @Size(max = 10000) String body) {}
     record Report(String disease, int added, int merged, int toCheck, int existing, List<Registers.Skipped> skipped) {}
@@ -50,8 +57,12 @@ class PatientController {
     }
 
     @GetMapping("/form")
-    List<PatientForm.Section> form() {
-        return PatientForm.SECTIONS;
+    Form form() {
+        var highest = db.sql("select disease, max(number) as number from patients group by disease").query(Highest.class).list().stream()
+                .collect(Collectors.toMap(Highest::disease, Highest::number));
+        return new Form(PatientForm.REGISTERS.stream().map(r -> new RegisterView(r.disease(), r.prefix(), highest.getOrDefault(r.disease(), 0) + 1)).toList(),
+                PatientForm.SECTIONS.stream().map(s -> new SectionView(s.title(), s.fields().stream().map(f -> new FieldView(f.key(), f.label(),
+                        PatientForm.REGISTERS.stream().map(PatientForm.Register::disease).filter(f::appliesTo).toList())).toList())).toList());
     }
 
     @GetMapping
@@ -149,7 +160,7 @@ class PatientController {
                 insert into patients(id, code, number, disease, sex, birth_year, data, search, to_check, import_note)
                 values (:id, :code, :number, :disease, :sex, :year, :data, :search, :check, :note)""")
                 .param("id", id).param("code", code).param("number", Integer.valueOf(code.replaceAll("\\D", "")))
-                .param("disease", code.startsWith("c") ? "CROHN" : "RCH").param("sex", sex).param("year", birthYear)
+                .param("disease", PatientForm.disease(code)).param("sex", sex).param("year", birthYear)
                 .param("data", json.writeValueAsString(data)).param("search", search(code, data)).param("check", toCheck).param("note", note).update();
         return id;
     }

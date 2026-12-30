@@ -3,18 +3,43 @@ package ma.amcc;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
-/** Fields of a patient record, and the column each one comes from in the two registers (-1: not in that register). */
+/** The disease registers, the fields of a patient record, and the column each one comes from in the two registers (-1: not in that register). */
 final class PatientForm {
     record Field(String key, String label, int crohn, int rch) {
         int column(String disease) {
             return disease.equals("CROHN") ? crohn : rch;
         }
+
+        boolean appliesTo(String disease) {
+            return switch (disease) {
+                case "CROHN" -> crohn >= 0;
+                case "RCH" -> rch >= 0;
+                case "CI" -> crohn >= 0 || rch >= 0; // may turn out to be either
+                default -> !IBD_ONLY.contains(key);
+            };
+        }
     }
+    record Register(String disease, String prefix) {}
     record Section(String title, List<Field> fields) {}
 
     private PatientForm() {}
+
+    static final List<Register> REGISTERS = List.of(new Register("CROHN", "c"), new Register("RCH", "r"), new Register("CI", "ci"),
+            new Register("COELIAC", "mc"), new Register("PLUMMER_VINSON", "pv"), new Register("MEGAESOPHAGUS", "mo"),
+            new Register("STENOSIS", "s"), new Register("ENDOSCOPY", "ei"), new Register("OTHER", "d"));
+    /** A patient's code: the prefix of the register, then a number. */
+    static final String CODE = "(c|r|ci|mc|pv|mo|s|ei|d)[1-9]\\d{0,4}(bis)?";
+
+    private static final Set<String> IBD_ONLY = Set.of("phenotype", "montreal", "cdai", "mayoClinical", "perianal", "calprotectinAfter", "antiTnfLevel",
+            "antiTnfAntibodies", "cdeis", "rutgeerts", "mayoEndoscopic", "flareTreatment", "digestiveCancer", "dpk", "cag", "otherTreatment");
+
+    static String disease(String code) {
+        String prefix = code.replaceAll("\\d.*", "");
+        return REGISTERS.stream().filter(r -> r.prefix().equals(prefix)).findFirst().orElseThrow().disease();
+    }
 
     static final List<Section> SECTIONS = List.of(
             section("Profil", f("profession", "Profession", 2, 1), f("coverage", "Couverture sociale", 4, 4),
@@ -22,7 +47,7 @@ final class PatientForm {
             section("Antécédents", f("appendectomy", "Appendicectomie", 9, 9), f("familyIbd", "Familiaux : MICI", 10, 10),
                     f("familyCancer", "Familiaux : cancer", 11, -1), f("personalCancer", "Personnels : cancer", 12, -1),
                     f("digestiveCancer", "Cancer digestif", -1, 11), f("otherHistory", "Autres antécédents", 13, 12)),
-            section("Maladie", f("symptomYear", "Début des symptômes", 6, 6), f("diagnosisYear", "Année du diagnostic", 7, 7),
+            section("Maladie", f("diagnosis", "Diagnostic", -1, -1), f("symptomYear", "Début des symptômes", 6, 6), f("diagnosisYear", "Année du diagnostic", 7, 7),
                     f("location", "Localisation", 16, 15), f("phenotype", "Phénotype", 17, -1), f("montreal", "Classification de Montréal", 18, -1),
                     f("cdai", "CDAI", 15, -1), f("mayoClinical", "Mayo clinique", -1, 14),
                     f("extraintestinal", "Manifestations extradigestives", 14, 13), f("perianal", "MAP (Cardiff)", 31, -1)),

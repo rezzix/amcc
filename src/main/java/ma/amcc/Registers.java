@@ -83,7 +83,7 @@ final class Registers {
         return new Register(disease, List.copyOf(byCode.values()), skipped);
     }
 
-    /** The single file holding both registers: codes already have their prefix and the titles are the labels of PatientForm, in any order. */
+    /** The single file holding several registers: codes already have their prefix and the titles are the labels of PatientForm, in any order. */
     private static Register merged(List<Row> rows) {
         var labels = new HashMap<String, String>();
         PatientForm.FIELDS.values().forEach(f -> labels.put(f.label(), f.key()));
@@ -112,7 +112,7 @@ final class Registers {
                 }
             }
             if (code.isEmpty() && p.sex == null && p.birthYear == null && p.data.isEmpty()) continue;
-            if (!code.matches("[cr][1-9]\\d{0,4}(bis)?")) skipped.add(new Skipped(row.getRowNum(), code, "code illisible"));
+            if (!code.matches(PatientForm.CODE)) skipped.add(new Skipped(row.getRowNum(), code, "code illisible"));
             else if (byCode.containsKey(code)) skipped.add(new Skipped(row.getRowNum(), code, "code en double"));
             else {
                 p.code = code;

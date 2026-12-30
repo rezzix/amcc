@@ -32,7 +32,9 @@ By default a colleague can have 3 cases pending and the queue holds 20 in total;
 
 ## Patients
 
-The specialist's own patients, from the Crohn and RCH registers, are separate from colleagues' cases: colleagues cannot see them and they are never sent to the AI. Import the `.xlsx` registers in Patients > Importer; a preview is shown first. Codes get a prefix (`c4`, `r20`). Rows with the same code are merged: the first row wins and different values are kept in a note. Patients already present are never changed, so an import can be repeated. The columns are defined in `PatientForm.java`.
+The specialist's own patients, sorted into disease registers, are separate from colleagues' cases: colleagues cannot see them and they are never sent to the AI. A new patient is added to a chosen register, and the next free number is proposed (highest + 1). Prefixes: `c` Crohn, `r` RCH, `ci` indeterminate colitis, `mc` coeliac disease, `pv` Plummer-Vinson, `mo` megaesophagus, `s` stenosis, `ei` interventional endoscopy, `d` other.
+
+Import the Crohn and RCH `.xlsx` registers in Patients > Importer; a preview is shown first. Codes get a prefix (`c4`, `r20`). Rows with the same code are merged: the first row wins and different values are kept in a note. Patients already present are never changed, so an import can be repeated. The columns are defined in `PatientForm.java`.
 
 A single merged file also works: `Code` in column A (`c4`, `r20`), then any of the field labels of `PatientForm.java` as titles, plus `Sexe`, `Année de naissance`, `À vérifier` and `Remarques`.
 
